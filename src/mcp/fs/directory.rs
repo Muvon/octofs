@@ -739,7 +739,7 @@ pub async fn list_directory(call: &McpToolCall, directory: &str) -> Result<Strin
 	let content_matcher = match content {
 		Some(content_pattern) if has_content => {
 			let regex_flag = call.parameters.get("regex").and_then(|v| v.as_bool()).unwrap_or(false);
-			Some(Matcher::new(&content_pattern, regex_flag)?)
+			Some(Matcher::new(&content_pattern, regex_flag, flags.ignore_case)?)
 		}
 		_ => None,
 	};

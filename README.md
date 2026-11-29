@@ -430,11 +430,12 @@ Escape a literal leading `#` or `!` as `\#` or `\!`; otherwise `#` is rejected
 instead of silently acting as a gitignore comment. Empty brace alternatives such
 as `{,rs}` are rejected because ripgrep does not support them.
 
-**Content search:** (literal by default; set `regex: true` for a Rust regex, `(?i)` = case-insensitive)
+**Content search:** (literal by default; set `regex: true` for a Rust regex; `flags: "i"` ignores case for both)
 ```json
 {"path": "src", "content": "fn main"}
 {"path": "src", "content": "unwrap()", "context": 3}
-{"path": "src", "content": "(?i)error", "regex": true}
+{"path": "src", "content": "error", "flags": "i"}
+{"path": "src", "content": "TODO|FIXME", "regex": true}
 {"path": "docs|scripts|BENCHMARK.md", "content": "update_benchmark.py", "context": 4}
 ```
 
@@ -448,6 +449,13 @@ In the default line mode, matches in a file with a grammar are preceded by the
 enclosing symbol (e.g. `[impl Store › fn flush]`), once per symbol change. The
 compact modes (`c`, `l`, `o`), inverted searches and files without a grammar
 render without them.
+
+The `flags` letters follow grep: `c` counts matching lines per file, `l` lists
+the matching files, `o` prints the matched text only, `v` selects the lines that
+do not match, and `i` ignores case. They combine (`vc`, `il`); `c`, `l` and `o`
+are alternatives. grep's `n` is accepted and changes nothing, because result
+lines are always numbered. A regex can also ask for case-insensitive matching
+itself with a `(?i)` prefix.
 
 **Structural outline:** (`flags: "s"` — alone; no `content`, no `start`/`end`/`ranges`, no other flags)
 ```json
@@ -473,7 +481,7 @@ the colon (`def $F($$$A)`); a trailing colon without a body (`def $F($$$A):`)
 matches nothing. It works on a file or a directory, locally or over
 `ssh://`, and honours `pattern`, `max_depth`, `include_hidden`, `context` and the
 `c`/`l` flags. It cannot be combined with `regex`, `start`/`end`/`ranges` or the
-`s`/`v`/`o` flags. Zero matches return a diagnostic naming the parsed kind, the
+`s`/`v`/`o`/`i` flags. Zero matches return a diagnostic naming the parsed kind, the
 metavariables and the plain-text fallback. CSS, JSON and Markdown files are not
 AST-searchable.
 

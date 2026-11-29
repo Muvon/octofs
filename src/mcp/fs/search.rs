@@ -16,7 +16,7 @@
 
 use crate::utils::line_hash::{format_line, is_saved_tool_output, LINE_ID_SEPARATOR};
 use anyhow::{anyhow, bail, Result};
-use regex::Regex;
+use regex::{Regex, RegexBuilder};
 
 /// What a content search reports for each file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -66,6 +66,8 @@ pub struct ViewFlags {
 	pub output: SearchOutput,
 	/// Report the lines that do not match (`v`).
 	pub invert: bool,
+	/// Match letters regardless of case (`i`).
+	pub ignore_case: bool,
 	/// Structural outline (`s`): signature/declaration lines with bodies elided.
 	pub structure: bool,
 	/// Symbol references instead of definitions; set by the `symbol` tool, never parsed from `view` flags.
@@ -85,6 +87,13 @@ impl ViewFlags {
 					parsed.invert = true;
 					continue;
 				}
+				'i' => {
+					parsed.ignore_case = true;
+					continue;
+				}
+				// Every result line already carries its number, so grep's `n` has nothing
+				// to add; rejecting it would cost the caller a turn for no change in output.
+				'n' => continue,
 				's' => {
 					parsed.structure = true;
 					continue;
@@ -99,21 +108,23 @@ impl ViewFlags {
 				'l' => SearchOutput::FilesOnly,
 				'c' => SearchOutput::Count,
 				'o' => SearchOutput::OnlyMatching,
-				other => bail!("Unknown view flag {other:?}: the flags are l, c, o, r, s and v."),
+				other => bail!("Unknown view flag {other:?}: the flags are c, i, l, o, s and v."),
 			};
 			if parsed.output != SearchOutput::Lines && parsed.output != output {
 				bail!("View flags l, c and o are alternatives: pass one of them.");
 			}
 			parsed.output = output;
 		}
-		if parsed.structure && (parsed.long || parsed.invert || parsed.output != SearchOutput::Lines) {
-			bail!("View flag s cannot be combined with l, c, o or v: an outline is its own output — drop the other letters.");
+		if parsed.structure
+			&& (parsed.long || parsed.invert || parsed.ignore_case || parsed.output != SearchOutput::Lines)
+		{
+			bail!("View flag s cannot be combined with l, c, i, o or v: an outline is its own output — drop the other letters.");
 		}
 		if parsed.structure && has_content {
 			bail!("View flag s cannot be combined with `content`: drop `content` to get the outline.");
 		}
-		if !has_content && (parsed.invert || parsed.output != SearchOutput::Lines) {
-			bail!("View flags c, o and v apply to a `content` search; without `content` only l (size and modification time) applies.");
+		if !has_content && (parsed.invert || parsed.ignore_case || parsed.output != SearchOutput::Lines) {
+			bail!("View flags c, i, o and v apply to a `content` search; without `content` only l (size and modification time) applies.");
 		}
 		if parsed.invert && parsed.output == SearchOutput::OnlyMatching {
 			bail!("View flags o and v cannot be combined: a non-matching line has no matched text.");
@@ -132,17 +143,28 @@ pub struct MatchBlock {
 /// Compile once outside hot loops; cheap to share via reference.
 pub enum Matcher {
 	Literal(String),
+	/// A literal matched regardless of case: the escaped text compiled as a regex.
+	LiteralIgnoreCase(Regex),
 	Regex(Regex),
 }
 
 impl Matcher {
-	/// Build a matcher. `regex=false` → literal substring match.
-	/// `regex=true` → compile as regex (case-insensitivity via `(?i)` prefix in pattern).
-	pub fn new(pattern: &str, regex: bool) -> Result<Self> {
+	/// Build a matcher. `regex=false` → literal substring match, `regex=true` → compile
+	/// as regex. `ignore_case` (the `i` flag) applies to both; a regex can also ask for
+	/// it itself with a `(?i)` prefix.
+	pub fn new(pattern: &str, regex: bool, ignore_case: bool) -> Result<Self> {
 		if regex {
-			Regex::new(pattern)
+			RegexBuilder::new(pattern)
+				.case_insensitive(ignore_case)
+				.build()
 				.map(Matcher::Regex)
 				.map_err(|e| anyhow!("Invalid regex pattern: {}", e))
+		} else if ignore_case && !pattern.is_empty() {
+			RegexBuilder::new(&regex::escape(pattern))
+				.case_insensitive(true)
+				.build()
+				.map(Matcher::LiteralIgnoreCase)
+				.map_err(|e| anyhow!("Cannot search for this text ignoring case: {}", e))
 		} else {
 			Ok(Matcher::Literal(pattern.to_string()))
 		}
@@ -152,7 +174,7 @@ impl Matcher {
 	fn is_match(&self, line: &str) -> bool {
 		match self {
 			Matcher::Literal(s) => line.contains(s.as_str()),
-			Matcher::Regex(re) => re.is_match(line),
+			Matcher::LiteralIgnoreCase(re) | Matcher::Regex(re) => re.is_match(line),
 		}
 	}
 
@@ -160,7 +182,7 @@ impl Matcher {
 	fn matches_in<'a>(&self, line: &'a str) -> Vec<&'a str> {
 		match self {
 			Matcher::Literal(s) => line.matches(s.as_str()).collect(),
-			Matcher::Regex(re) => re
+			Matcher::LiteralIgnoreCase(re) | Matcher::Regex(re) => re
 				.find_iter(line)
 				.map(|found| found.as_str())
 				.filter(|text| !text.is_empty())
@@ -172,11 +194,13 @@ impl Matcher {
 	/// no line can match either. Lets callers skip splitting non-matching files
 	/// into lines, which dominates a tree-wide search. Regex is exempt: `^`/`$`
 	/// anchor to the buffer, not to lines, so a whole-buffer test would reject
-	/// files whose individual lines do match.
+	/// files whose individual lines do match. An escaped literal has no anchors,
+	/// so the case-insensitive literal keeps the prefilter.
 	#[inline]
 	fn matches_anywhere(&self, content: &str) -> bool {
 		match self {
 			Matcher::Literal(s) => content.contains(s.as_str()),
+			Matcher::LiteralIgnoreCase(re) => re.is_match(content),
 			Matcher::Regex(_) => true,
 		}
 	}
@@ -184,7 +208,7 @@ impl Matcher {
 	pub fn is_empty_pattern(&self) -> bool {
 		match self {
 			Matcher::Literal(s) => s.is_empty(),
-			Matcher::Regex(_) => false,
+			Matcher::LiteralIgnoreCase(_) | Matcher::Regex(_) => false,
 		}
 	}
 }

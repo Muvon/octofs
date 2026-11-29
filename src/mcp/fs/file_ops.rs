@@ -206,7 +206,7 @@ pub async fn view_file_with_content_search(
 		return Ok(format!("File is empty — no content to match pattern \"{pattern}\"."));
 	}
 
-	let matcher = search::Matcher::new(pattern, regex)?;
+	let matcher = search::Matcher::new(pattern, regex, flags.ignore_case)?;
 	// Rendering now parses the file for breadcrumbs — CPU-bound, so it runs
 	// off the reactor; the content moves into the closure and back as hits.
 	let render_label = label.to_string();

@@ -57,7 +57,9 @@ One tool, several read modes, selected by the parameters:
   grammar are preceded by their enclosing symbol (e.g. `[impl Store › fn
   flush]`), once per symbol change; the compact modes (`c`, `l`, `o`), inverted
   searches and files without a grammar render without them
-  (`fs/search.rs`, `render_file_matches_with_breadcrumbs`).
+  (`fs/search.rs`, `render_file_matches_with_breadcrumbs`). The `i` flag
+  ignores case for a literal and for a regex. grep's `n` is accepted and
+  changes nothing, because result lines are always numbered.
 - **Structural outline** (`flags: "s"`) — the declarations of a file, or of
   every grammar-supported file under a directory, with their bodies elided.
   Each rendered line keeps its `N:hh` id, so the outline feeds `batch_edit`
@@ -72,7 +74,7 @@ One tool, several read modes, selected by the parameters:
   matches nothing, `def $F($$$A)` matches). Works on a file or a directory, locally or over `ssh://`, and
   honours `pattern`, `max_depth`, `include_hidden`, `context` and the `c`/`l`
   flags. Rejected together with `regex`, `start`/`end` and the
-  `s`/`v`/`o` flags. CSS, JSON and Markdown files are not AST-searchable.
+  `s`/`v`/`o`/`i` flags. CSS, JSON and Markdown files are not AST-searchable.
   Zero matches return a diagnostic naming the parsed kind, the
   metavariables and the plain-text fallback.
 

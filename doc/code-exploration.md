@@ -161,8 +161,8 @@ colon: `def $F($$$A)` matches, `def $F($$$A):` without a body matches nothing.
 
 It works on a file or a directory, locally or over `ssh://`, and honours
 `pattern`, `max_depth`, `include_hidden`, `context` and the `c` and `l` flags.
-It is rejected together with `regex`, `start`/`end`/`ranges` and the `s`, `v` and
-`o` flags. Zero matches return a diagnostic that names the parsed kind, the
+It is rejected together with `regex`, `start`/`end`/`ranges` and the `s`, `v`, `o`
+and `i` flags. Zero matches return a diagnostic that names the parsed kind, the
 metavariables and the plain-text fallback.
 
 Example, over a file holding `fn a() {}` and `fn b(x: u8, y: u8) {}`:

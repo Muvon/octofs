@@ -1224,8 +1224,9 @@ pub struct ViewParams {
 	pub context: Option<usize>,
 	/// Letters as in grep and ls. With `content`: `c` count of matching lines per file, `l`
 	/// paths of matching files only, `o` matched text only (as `N text`), `v` non-matching
-	/// lines (also `vc`, `vl`). Without `content`: `l` adds size in bytes and modification
-	/// time (UTC) to each listed file, or returns them for `path` itself when it is a file.
+	/// lines, `i` ignore case (letters combine: `vc`, `il`). Without `content`: `l` adds size
+	/// in bytes and modification time (UTC) to each listed file, or returns them for `path`
+	/// itself when it is a file.
 	/// `s` (alone, no `content`/`start`/`end`/`ranges`): the structural outline.
 	#[serde(default)]
 	pub flags: Option<String>,

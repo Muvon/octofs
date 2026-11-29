@@ -16,7 +16,7 @@ use super::*;
 use crate::utils::line_hash::line_id_at;
 
 fn search_content(content: &str, pattern: &str, context_lines: usize) -> Vec<MatchBlock> {
-	let matcher = Matcher::new(pattern, false).expect("literal matcher cannot fail");
+	let matcher = Matcher::new(pattern, false, false).expect("literal matcher cannot fail");
 	search_lines(content, &matcher, context_lines, false)
 }
 
@@ -83,7 +83,7 @@ fn test_empty_content() {
 
 #[test]
 fn test_regex_alternation() {
-	let m = Matcher::new("TODO|FIXME", true).unwrap();
+	let m = Matcher::new("TODO|FIXME", true, false).unwrap();
 	let blocks = search_lines("a\nTODO\nc\nFIXME\ne\n", &m, 0, false);
 	assert_eq!(blocks.len(), 2);
 	assert_eq!(blocks[0].line_numbers, vec![2]);
@@ -92,7 +92,7 @@ fn test_regex_alternation() {
 
 #[test]
 fn test_regex_case_insensitive() {
-	let m = Matcher::new("(?i)error", true).unwrap();
+	let m = Matcher::new("(?i)error", true, false).unwrap();
 	let blocks = search_lines("ok\nERROR here\nError again\nfine\n", &m, 0, false);
 	assert_eq!(blocks.len(), 1);
 	assert_eq!(blocks[0].line_numbers, vec![2, 3]);
@@ -100,22 +100,23 @@ fn test_regex_case_insensitive() {
 
 #[test]
 fn test_regex_invalid_returns_error() {
-	let err = Matcher::new("[unclosed", true).err().unwrap();
+	let err = Matcher::new("[unclosed", true, false).err().unwrap();
 	assert!(err.to_string().to_lowercase().contains("regex"));
 }
 
 #[test]
 fn test_literal_treats_regex_chars_literally() {
 	// Regression guard: literal mode must NOT interpret regex metacharacters.
-	let m = Matcher::new("backward_step()", false).unwrap();
+	let m = Matcher::new("backward_step()", false, false).unwrap();
 	let blocks = search_lines("line1\nbackward_step()\nline3\n", &m, 0, false);
 	assert_eq!(blocks.len(), 1);
 	assert_eq!(blocks[0].line_numbers, vec![2]);
 }
 
 fn render(content: &str, pattern: &str, regex: bool, flags: &str) -> Option<String> {
-	let matcher = Matcher::new(pattern, regex).unwrap();
-	render_file_matches(content, &matcher, 0, ViewFlags::parse(Some(flags), true).unwrap(), true)
+	let flags = ViewFlags::parse(Some(flags), true).unwrap();
+	let matcher = Matcher::new(pattern, regex, flags.ignore_case).unwrap();
+	render_file_matches(content, &matcher, 0, flags, true)
 }
 
 #[test]
@@ -162,7 +163,7 @@ fn test_flag_s_parses_alone_and_rejects_every_combination() {
 	assert!(ViewFlags::parse(Some("-s"), false).unwrap().structure);
 
 	// Every other letter conflicts with s, in either order.
-	for letters in ["sl", "ls", "sv", "vs", "sc", "cs", "so", "os", "svo"] {
+	for letters in ["sl", "ls", "sv", "vs", "sc", "cs", "so", "os", "si", "is", "svo"] {
 		let err = ViewFlags::parse(Some(letters), false).unwrap_err().to_string();
 		assert!(err.contains("s cannot be combined"), "{letters}: {err}");
 	}
@@ -171,9 +172,73 @@ fn test_flag_s_parses_alone_and_rejects_every_combination() {
 	let with_content = ViewFlags::parse(Some("s"), true).unwrap_err().to_string();
 	assert!(with_content.contains("drop `content`"), "got: {with_content}");
 
-	// The unknown-letter message lists s.
+	// The unknown-letter message lists the letters that exist, so not `r`.
 	let unknown = ViewFlags::parse(Some("x"), false).unwrap_err().to_string();
-	assert!(unknown.contains("l, c, o, r, s and v"), "got: {unknown}");
+	assert!(unknown.contains("the flags are c, i, l, o, s and v."), "got: {unknown}");
+}
+
+#[test]
+fn test_flag_i_ignores_case_and_needs_a_content_search() {
+	let flags = ViewFlags::parse(Some("-i"), true).unwrap();
+	assert!(flags.ignore_case);
+	assert_eq!(flags.output, SearchOutput::Lines);
+	assert!(!ViewFlags::parse(None, true).unwrap().ignore_case);
+
+	// It combines with the output letters and with v.
+	let combined = ViewFlags::parse(Some("ivc"), true).unwrap();
+	assert!(combined.ignore_case && combined.invert);
+	assert_eq!(combined.output, SearchOutput::Count);
+
+	let listing = ViewFlags::parse(Some("i"), false).unwrap_err().to_string();
+	assert!(listing.contains("apply to a `content` search"), "got: {listing}");
+}
+
+#[test]
+fn test_flag_n_is_accepted_and_changes_nothing() {
+	for has_content in [false, true] {
+		let flags = ViewFlags::parse(Some("-n"), has_content).unwrap();
+		assert_eq!(flags.output, SearchOutput::Lines);
+		assert!(!flags.long && !flags.invert && !flags.ignore_case && !flags.structure);
+	}
+	let with_others = ViewFlags::parse(Some("nci"), true).unwrap();
+	assert_eq!(with_others.output, SearchOutput::Count);
+	assert!(with_others.ignore_case);
+}
+
+#[test]
+fn test_ignore_case_matches_literal_and_regex() {
+	let content = "ok\nERROR here\nError again\nfine\n";
+
+	let literal = Matcher::new("error", false, true).unwrap();
+	assert_eq!(search_lines(content, &literal, 0, false)[0].line_numbers, vec![2, 3]);
+	assert!(search_lines(content, &Matcher::new("error", false, false).unwrap(), 0, false).is_empty());
+
+	let regex = Matcher::new("err(or)+ ", true, true).unwrap();
+	assert_eq!(search_lines(content, &regex, 0, false)[0].line_numbers, vec![2, 3]);
+
+	// The literal stays literal: its regex metacharacters are not interpreted.
+	let escaped = Matcher::new("STEP()", false, true).unwrap();
+	let blocks = search_lines("line1\nbackward_step()\nstep\n", &escaped, 0, false);
+	assert_eq!(blocks.len(), 1);
+	assert_eq!(blocks[0].line_numbers, vec![2]);
+
+	// A file without the text in any case is skipped, and an empty pattern matches nothing.
+	assert!(search_lines(content, &Matcher::new("absent", false, true).unwrap(), 0, false).is_empty());
+	assert!(search_lines(content, &Matcher::new("", false, true).unwrap(), 0, false).is_empty());
+}
+
+#[test]
+fn test_render_ignore_case_with_count_invert_and_matched_text() {
+	let content = "a TODO\nb\nc todo Todo\n";
+	assert_eq!(render(content, "todo", false, "ic").as_deref(), Some("2"));
+	assert_eq!(render(content, "todo", false, "c").as_deref(), Some("1"));
+	assert_eq!(render(content, "todo", false, "ivc").as_deref(), Some("1"));
+	// The matched text is printed as the file has it, not as the pattern spells it.
+	assert_eq!(
+		render(content, "todo", false, "io").as_deref(),
+		Some("1 TODO\n3 todo\n3 Todo")
+	);
+	assert_eq!(render(content, "absent", false, "il"), None);
 }
 
 #[test]
@@ -230,7 +295,7 @@ fn test_output_label_and_separator() {
 #[test]
 fn test_breadcrumbs_precede_match_groups_in_lines_mode() {
 	let content = "use std::io;\n\nfn flush() {\n\tclear();\n}\n\nfn main() {\n\tflush();\n}\n";
-	let matcher = Matcher::new("flush", false).unwrap();
+	let matcher = Matcher::new("flush", false, false).unwrap();
 	let flags = ViewFlags::parse(None, true).unwrap();
 	let rendered = render_file_matches_with_breadcrumbs("a.rs", content, &matcher, 0, flags).unwrap();
 	let lines: Vec<&str> = rendered.split('\n').collect();
@@ -250,7 +315,7 @@ fn test_breadcrumbs_precede_match_groups_in_lines_mode() {
 #[test]
 fn test_breadcrumbs_absent_for_grammarless_compact_and_inverted() {
 	let content = "fn flush() {\n\tflush();\n}\n";
-	let matcher = Matcher::new("flush", false).unwrap();
+	let matcher = Matcher::new("flush", false, false).unwrap();
 	// No grammar: exactly the plain render.
 	let flags = ViewFlags::parse(None, true).unwrap();
 	let plain = render_file_matches(content, &matcher, 0, flags, true).unwrap();
@@ -276,7 +341,7 @@ fn test_breadcrumbs_absent_for_grammarless_compact_and_inverted() {
 fn test_breadcrumbs_deduped_across_consecutive_groups() {
 	let content =
 		"fn flush() {\n\tflush();\n\tlet x = 1;\n\tflush();\n}\n\nlet top = flush();\n\nfn main() {\n\tflush();\n}\n";
-	let matcher = Matcher::new("flush", false).unwrap();
+	let matcher = Matcher::new("flush", false, false).unwrap();
 	let flags = ViewFlags::parse(None, true).unwrap();
 	let rendered = render_file_matches_with_breadcrumbs("a.rs", content, &matcher, 0, flags).unwrap();
 	// Two groups inside fn flush share one header; the top-level group gets none.

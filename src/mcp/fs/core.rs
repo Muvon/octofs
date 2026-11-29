@@ -445,7 +445,7 @@ async fn view_existing_path(call: &McpToolCall, path: &str, source: &PathSource)
 		if has_line_range(call) {
 			bail!("`ast` cannot be combined with `start`/`end`/`ranges`: an AST search returns whole matches — drop them.");
 		}
-		// `s`/`v`/`o` need ast-specific messages, so they are checked here
+		// `s`/`v`/`o`/`i` need ast-specific messages, so they are checked here
 		// rather than in `ViewFlags::parse`, whose `content`-mode messages
 		// would advise dropping `content` — which `ast` requires.
 		for flag in flags_param.unwrap_or_default().chars() {
@@ -455,6 +455,9 @@ async fn view_existing_path(call: &McpToolCall, path: &str, source: &PathSource)
 					"View flag v cannot be combined with `ast`: an AST search has no non-matching lines — drop `v`."
 				),
 				'o' => bail!("View flag o cannot be combined with `ast`: an AST match renders whole lines — drop `o`."),
+				'i' => bail!(
+					"View flag i cannot be combined with `ast`: an AST pattern matches the code as written — drop `i`."
+				),
 				_ => {}
 			}
 		}

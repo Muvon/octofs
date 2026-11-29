@@ -4974,6 +4974,14 @@ mod tests {
 		.await
 		.unwrap();
 		assert_eq!(without, "a.txt\nb.txt\nc.txt", "every file has a line without TODO");
+
+		let ignoring_case = execute_view(&view_call(
+			dir.path(),
+			json!({ "path": ".", "content": "todo", "flags": "il" }),
+		))
+		.await
+		.unwrap();
+		assert_eq!(ignoring_case, "a.txt\nb.txt");
 	}
 
 	#[tokio::test]
@@ -5011,6 +5019,31 @@ mod tests {
 		.await
 		.unwrap();
 		assert_eq!(inverted, idl(2, "plain"));
+
+		// `i` ignores case for a literal and for a regex; without it the search is exact.
+		for params in [
+			json!({ "path": "a.txt", "content": "todo", "flags": "ic" }),
+			json!({ "path": "a.txt", "content": "^todo", "regex": true, "flags": "ic" }),
+		] {
+			let ignoring_case = execute_view(&view_call(dir.path(), params)).await.unwrap();
+			assert_eq!(ignoring_case, "a.txt\t2");
+		}
+		let exact = execute_view(&view_call(
+			dir.path(),
+			json!({ "path": "a.txt", "content": "todo", "flags": "c" }),
+		))
+		.await
+		.unwrap();
+		assert_eq!(exact, "a.txt\t0");
+
+		// grep's `n` is accepted and changes nothing: lines are numbered either way.
+		let numbered = execute_view(&view_call(
+			dir.path(),
+			json!({ "path": "a.txt", "content": "plain", "flags": "-n" }),
+		))
+		.await
+		.unwrap();
+		assert_eq!(numbered, idl(2, "plain"));
 	}
 
 	#[tokio::test]
@@ -5059,12 +5092,18 @@ mod tests {
 
 		let unknown = execute_view(&view_call(
 			dir.path(),
-			json!({ "path": ".", "content": "TODO", "flags": "n" }),
+			json!({ "path": ".", "content": "TODO", "flags": "w" }),
 		))
 		.await
 		.unwrap_err()
 		.to_string();
-		assert!(unknown.contains("Unknown view flag 'n'"), "got: {unknown}");
+		assert!(unknown.contains("Unknown view flag 'w'"), "got: {unknown}");
+
+		let no_search = execute_view(&view_call(dir.path(), json!({ "path": ".", "flags": "i" })))
+			.await
+			.unwrap_err()
+			.to_string();
+		assert!(no_search.contains("apply to a `content` search"), "got: {no_search}");
 
 		let listing = execute_view(&view_call(dir.path(), json!({ "path": ".", "flags": "c" })))
 			.await
@@ -7806,6 +7845,10 @@ mod tests {
 			(
 				json!({ "path": path, "ast": true, "content": "fn $F() {}", "flags": "o" }),
 				"flag o cannot be combined with `ast`",
+			),
+			(
+				json!({ "path": path, "ast": true, "content": "fn $F() {}", "flags": "i" }),
+				"flag i cannot be combined with `ast`",
 			),
 		];
 		for (params, message) in cases {
