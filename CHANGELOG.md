@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.29.0] - 2026-11-29
+
+Content searches now support case-insensitive matching.
+
+### ✨ New Features & Enhancements
+
+- **fs**: support case-insensitive content searches `f97b6d06`
+
 ## [0.28.0] - 2026-11-28
 
 Line-ID hashes now accept two-letter values.
