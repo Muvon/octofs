@@ -36,7 +36,7 @@ opt-level = "s"         # Optimize for size, but keep loop vectorization ("z" di
 overflow-checks = false # Disable overflow checks in release mode
 
 [dependencies]
-octolib = { version = "0.57.0", default-features = false }
+octolib = { version = "0.58.0", default-features = false }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "process", "fs", "sync", "signal", "io-std", "io-util", "net"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
@@ -62,7 +62,7 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 # use ed25519/ecdsa keys and host keys instead. The `ring` crypto backend (not
 # aws-lc-rs) is chosen because the Alpine/musl release builds have no cmake.
 russh = { version = "0.65", default-features = false, features = ["flate2", "ring"] }
-russh-sftp = "3.0"
+russh-sftp = "4.0"
 
 # Tree-sitter grammars for the `view` structural outline (`flags: "s"`), always
 # compiled in — the ceiling is binary size and build time, not correctness.
