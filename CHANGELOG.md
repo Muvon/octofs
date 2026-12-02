@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.29.1] - 2026-12-02
+
+Hints are now separate from tool output.
+
+### 🐛 Bug Fixes & Stability
+
+- **mcp**: separate hints from tool output `15aff21d`
+
 ## [0.29.0] - 2026-11-29
 
 Content searches now support case-insensitive matching.
