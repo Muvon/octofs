@@ -42,15 +42,15 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 # Image bytes `view` returns as an MCP image block.
 base64 = "0.23.1"
-anyhow = "1.0.104"
-ignore = "0.4.34"
-regex = "1.13.1"
+anyhow = "1.0.105"
+ignore = "0.4.35"
+regex = "1.13.2"
 rayon = "1.12.0"
 tracing = { version = "0.1", features = ["std"] }
-clap = { version = "4.6.7", features = ["derive"] }
+clap = { version = "4.6.10", features = ["derive"] }
 
 # MCP SDK
-rmcp = { version = "3.10.0", features = ["server", "macros", "transport-io", "transport-streamable-http-server"] }
+rmcp = { version = "3.12.0", features = ["server", "macros", "transport-io", "transport-streamable-http-server"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 tokio-util = { version = "0.7", features = ["codec"] }
 # RFC 3339 task timestamps (SEP-2663); already in the tree through rmcp.
@@ -78,7 +78,7 @@ tree-sitter-java = "0.23.5"
 tree-sitter-javascript = "0.25.0"
 tree-sitter-json = "0.24.8"
 tree-sitter-lua = "0.5.0"
-tree-sitter-php = "0.25.1"
+tree-sitter-php = "0.25.2"
 tree-sitter-python = "0.25.0"
 tree-sitter-ruby = "0.23.1"
 tree-sitter-rust = "0.24.2"
@@ -88,7 +88,7 @@ tree-sitter-typescript = "0.23.2"
 # AST-pattern search (`view` with `ast: true`), ported from octocode. Grammar-
 # agnostic core: it is generic over the tree-sitter grammars above and adds no
 # tree-sitter dependency of its own, so it cannot conflict with their pins.
-ast-grep-core = "0.51.2"
+ast-grep-core = "0.51.3"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
@@ -97,7 +97,7 @@ tempfile = "3.27.0"
 serial_test = "3.5.0"
 # Client feature for the in-process delivery tests in `server_tests.rs`;
 # feature unification applies it to test builds only, never the shipped bin.
-rmcp = { version = "3.10.0", features = ["client"] }
+rmcp = { version = "3.12.0", features = ["client"] }
 
 [profile.dev]
 opt-level = 1
