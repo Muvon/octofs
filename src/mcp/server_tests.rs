@@ -430,6 +430,18 @@ fn result_text(result: &CallToolResult) -> String {
 		.expect("text result")
 }
 
+/// The text of the block `with_hints` marks as hints, if the result has one.
+fn hint_text(result: &CallToolResult) -> Option<String> {
+	result.content.iter().find_map(|block| {
+		let text = block.as_text()?;
+		let marked = text
+			.meta
+			.as_ref()
+			.is_some_and(|meta| meta.0.get(super::HINT_META_KEY) == Some(&serde_json::Value::Bool(true)));
+		marked.then(|| text.text.clone())
+	})
+}
+
 /// A client that declared the tasks extension gets the promoted job as a task
 /// and its result by polling, with no completion pushed at it.
 #[tokio::test(flavor = "multi_thread")]
@@ -544,7 +556,8 @@ async fn legacy_client_declaring_tasks_still_gets_a_resource_link() {
 
 /// Hints raised when the command started would be lost with the request that
 /// raised them; the task's result carries them instead. The live path is an
-/// edit's `check`: the edit result, hint included, follows the command's output.
+/// edit's `check`: the edit result follows the command's output, and its hint
+/// comes in a block of its own.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn launch_hints_reach_the_task_result() {
@@ -579,8 +592,9 @@ async fn launch_hints_reach_the_task_result() {
 
 	let result = completed_result(wait_for_terminal_task(&client, &id).await);
 	let text = result_text(&result);
-	assert!(text.contains("⚠️ "), "{text}");
-	assert!(text.contains("whitespace normalized"), "{text}");
+	assert!(!text.contains("⚠️"), "hints stay out of the output: {text}");
+	let hints = hint_text(&result).expect("hint block");
+	assert!(hints.contains("whitespace normalized"), "{hints}");
 }
 
 #[test]
@@ -635,16 +649,18 @@ fn job_result_frames_an_exit_like_a_foreground_call() {
 	let parse = |object| {
 		serde_json::from_value::<CallToolResult>(serde_json::Value::Object(object)).expect("result is a CallToolResult")
 	};
-	let succeeded = parse(super::job_result(0, "done", ""));
+	let succeeded = parse(super::job_result(0, "done", "", &[]));
 	assert_ne!(succeeded.is_error, Some(true));
 	assert_eq!(result_text(&succeeded), "done");
+	assert_eq!(succeeded.content.len(), 1, "no hints, no hint block");
 
-	let failed = parse(super::job_result(2, "boom", "\n\n⚠️ hint\n"));
+	let failed = parse(super::job_result(2, "boom", "\n\nedited", &["hint".to_string()]));
 	assert_eq!(failed.is_error, Some(true));
 	assert_eq!(
 		result_text(&failed),
-		"Command failed with exit code 2\n\nboom\n\n⚠️ hint\n"
+		"Command failed with exit code 2\n\nboom\n\nedited"
 	);
+	assert_eq!(hint_text(&failed).as_deref(), Some("⚠️ hint"));
 }
 
 /// 2026-07-28 requires `ttlMs` and `cacheScope` on list and read results. A

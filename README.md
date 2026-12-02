@@ -273,8 +273,11 @@ usual programs (`sed -i`, `tee`, redirects) runs normally. Edits made with the
 shell are not in the undo history of `text_edit`: `undo_edit` covers only edits
 made with the edit tools.
 
-Other guidance (out-of-bounds ranges, fuzzy-match notices) is appended to
-successful responses as ⚠️ hints without failing the call.
+Other guidance (out-of-bounds ranges, fuzzy-match notices) comes with
+successful responses as ⚠️ hints without failing the call. Hints come in a text
+block of their own, after the tool output, marked with `_meta: {"io.muvon/hint": true}`,
+so a client that passes the output to a program (a script that runs
+`JSON.parse` on it) can keep the hints out of it.
 
 ### Transport Modes
 

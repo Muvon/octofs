@@ -22,10 +22,10 @@ use rmcp::{
 	model::{
 		CacheScope, CallToolResponse, CallToolResult, CancelTaskParams, ContentBlock, CreateTaskResult,
 		CustomNotification, DetailedTask, ExperimentalCapabilities, GetTaskParams, GetTaskResult, Implementation,
-		JsonObject, ListResourcesResult, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
+		JsonObject, ListResourcesResult, ListToolsResult, MetaObject, PaginatedRequestParams, ProtocolVersion,
 		ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, RequestId, Resource, ResourceContents,
 		ServerCapabilities, ServerConfig, ServerNotification, SubscribeRequestParams, SubscriptionFilter, Task,
-		TaskPayload, TaskStatus, UnsubscribeRequestParams, UpdateTaskParams,
+		TaskPayload, TaskStatus, TextContent, UnsubscribeRequestParams, UpdateTaskParams,
 	},
 	schemars,
 	service::{Peer, RequestContext, SubscriptionContext, SubscriptionSink},
@@ -296,14 +296,21 @@ fn job_status_message(view: &fs::background::JobView, progress: bool) -> String 
 }
 
 /// The result a foreground `shell` call returns for the same exit: the output on
-/// success, an error result led by the exit code otherwise.
-fn job_result(code: i32, output: &str, hints: &str) -> JsonObject {
+/// success, an error result led by the exit code otherwise. `edit_tail` (the result
+/// of the edit whose `check` the command is) follows the output.
+fn job_result(code: i32, output: &str, edit_tail: &str, hints: &[String]) -> JsonObject {
 	let result = if code == 0 {
-		CallToolResult::success(vec![ContentBlock::text(format!("{output}{hints}"))])
+		CallToolResult::success(with_hints(
+			vec![ContentBlock::text(format!("{output}{edit_tail}"))],
+			hints,
+		))
 	} else {
-		CallToolResult::error(vec![ContentBlock::text(format!(
-			"Command failed with exit code {code}\n\n{output}{hints}"
-		))])
+		CallToolResult::error(with_hints(
+			vec![ContentBlock::text(format!(
+				"Command failed with exit code {code}\n\n{output}{edit_tail}"
+			))],
+			hints,
+		))
 	};
 	match serde_json::to_value(result) {
 		Ok(serde_json::Value::Object(map)) => map,
@@ -329,9 +336,10 @@ pub struct OctofsServer {
 	/// Listen streams opened by this client, for contract-clean delivery of
 	/// background-job completion notifications.
 	subscriptions: Arc<SubscriptionRegistry>,
-	/// Hints raised by a shell call that became a task, keyed by job id. The
-	/// task's result is built after that request ended, so they are kept for it.
-	task_hints: Arc<std::sync::Mutex<HashMap<String, String>>>,
+	/// What a shell call that became a task adds to the task's result, keyed by job id:
+	/// the result of the edit whose `check` it runs, and the hints raised when it started.
+	/// The task's result is built after that request ended, so they are kept for it.
+	task_hints: Arc<std::sync::Mutex<HashMap<String, (String, Vec<String>)>>>,
 }
 
 impl OctofsServer {
@@ -405,12 +413,14 @@ impl OctofsServer {
 
 	/// Run `params.command` exactly as the `shell` tool runs it. `preface` (the result of
 	/// an edit whose `check` this command is) leads the command's output; when the command
-	/// becomes a task, it follows the output in the task's result instead.
+	/// becomes a task, it follows the output in the task's result instead. `preface_hints`,
+	/// that edit's hints, go out with the command's own.
 	async fn run_shell(
 		&self,
 		context: RequestContext<RoleServer>,
 		params: ShellParams,
 		preface: String,
+		preface_hints: Vec<String>,
 	) -> Result<CallToolResponse, String> {
 		let session = self.session(&context);
 		let workdir = session.workdir.clone();
@@ -469,17 +479,18 @@ impl OctofsServer {
 			let outcome = fs::execute_shell_command(&call, Some(notifier))
 				.await
 				.map_err(|e| e.to_string())?;
+			let mut hints = preface_hints;
+			hints.extend(request_ctx::drain_hints());
 			let Some(uri) = outcome.resource_uri else {
-				let text = ContentBlock::text(lead(append_hints(outcome.text)));
-				return Ok(CallToolResult::success(vec![text]).into());
+				let content = with_hints(vec![ContentBlock::text(lead(outcome.text))], &hints);
+				return Ok(CallToolResult::success(content).into());
 			};
 			if as_task {
 				if let Some(id) = fs::background::job_id_from_uri(&uri) {
 					if let Some(view) = fs::background::read(id) {
-						let hints = append_hints(String::new()) + &edit_tail;
-						if !hints.is_empty() {
+						if !hints.is_empty() || !edit_tail.is_empty() {
 							if let Ok(mut task_hints) = task_hints.lock() {
-								task_hints.insert(id.to_string(), hints);
+								task_hints.insert(id.to_string(), (edit_tail, hints));
 							}
 						}
 						return Ok(CreateTaskResult::new(job_task(id, &view, false)).into());
@@ -489,10 +500,13 @@ impl OctofsServer {
 			// A ResourceLink is the protocol-native "watch this" signal: the
 			// client follows it generically, with no octofs-specific
 			// knowledge, so shell can be served by any MCP server.
-			let content = vec![
-				ContentBlock::text(lead(append_hints(outcome.text))),
-				ContentBlock::resource_link(Resource::new(uri, name)),
-			];
+			let content = with_hints(
+				vec![
+					ContentBlock::text(lead(outcome.text)),
+					ContentBlock::resource_link(Resource::new(uri, name)),
+				],
+				&hints,
+			);
 			Ok::<CallToolResponse, String>(CallToolResult::success(content).into())
 		});
 		tokio::pin!(exec);
@@ -523,15 +537,21 @@ impl OctofsServer {
 		&self,
 		context: RequestContext<RoleServer>,
 		result: String,
+		hints: Vec<String>,
 		check: Option<String>,
 	) -> Result<CallToolResponse, String> {
 		let Some(command) = check else {
-			return Ok(CallToolResult::success(vec![ContentBlock::text(result)]).into());
+			return Ok(CallToolResult::success(with_hints(vec![ContentBlock::text(result)], &hints)).into());
 		};
 		let edited = format!("{result}\n\nCheck: ");
-		match self.run_shell(context, ShellParams { command }, result).await {
+		match self
+			.run_shell(context, ShellParams { command }, result, hints.clone())
+			.await
+		{
 			Ok(response) => Ok(response),
-			Err(error) => Ok(CallToolResult::success(vec![ContentBlock::text(edited + &error)]).into()),
+			Err(error) => {
+				Ok(CallToolResult::success(with_hints(vec![ContentBlock::text(edited + &error)], &hints)).into())
+			}
 		}
 	}
 }
@@ -619,17 +639,12 @@ impl OctofsServer {
 		};
 		request_ctx::with_request_context(view_cache, async move {
 			if let Some(image) = fs::execute_view_image(&call).await.map_err(|e| e.to_string())? {
-				let mut content = vec![ContentBlock::image(image.base64, image.mime)];
-				let hints = append_hints(String::new());
-				if !hints.is_empty() {
-					content.push(ContentBlock::text(hints));
-				}
-				return Ok(CallToolResult::success(content).into());
+				let content = vec![ContentBlock::image(image.base64, image.mime)];
+				return Ok(CallToolResult::success(with_hints(content, &request_ctx::drain_hints())).into());
 			}
 			let result = fs::execute_view(&call).await.map_err(|e| e.to_string())?;
-			Ok::<CallToolResponse, String>(
-				CallToolResult::success(vec![ContentBlock::text(append_hints(result))]).into(),
-			)
+			let content = with_hints(vec![ContentBlock::text(result)], &request_ctx::drain_hints());
+			Ok::<CallToolResponse, String>(CallToolResult::success(content).into())
 		})
 		.await
 	}
@@ -667,7 +682,7 @@ impl OctofsServer {
 		&self,
 		context: RequestContext<RoleServer>,
 		Parameters(params): Parameters<SymbolParams>,
-	) -> Result<String, String> {
+	) -> Result<CallToolResponse, String> {
 		let session = self.session(&context);
 		let workdir = session.workdir.clone();
 		let call = McpToolCall {
@@ -678,7 +693,8 @@ impl OctofsServer {
 		};
 		request_ctx::with_request_context(session.view_cache.clone(), async move {
 			let result = fs::execute_symbol(&call).await.map_err(|e| e.to_string())?;
-			Ok(append_hints(result))
+			let content = with_hints(vec![ContentBlock::text(result)], &request_ctx::drain_hints());
+			Ok::<CallToolResponse, String>(CallToolResult::success(content).into())
 		})
 		.await
 	}
@@ -718,12 +734,12 @@ impl OctofsServer {
 			tool_id: String::new(),
 			workdir,
 		};
-		let result = request_ctx::with_request_context(session.view_cache.clone(), async move {
+		let (result, hints) = request_ctx::with_request_context(session.view_cache.clone(), async move {
 			let result = fs::execute_text_edit(&call).await.map_err(|e| format!("{e:#}"))?;
-			Ok::<String, String>(append_hints(result))
+			Ok::<(String, Vec<String>), String>((result, request_ctx::drain_hints()))
 		})
 		.await?;
-		self.edit_response(context, result, check).await
+		self.edit_response(context, result, hints, check).await
 	}
 
 	#[tool(
@@ -765,12 +781,12 @@ impl OctofsServer {
 			tool_id: String::new(),
 			workdir,
 		};
-		let result = request_ctx::with_request_context(session.view_cache.clone(), async move {
+		let (result, hints) = request_ctx::with_request_context(session.view_cache.clone(), async move {
 			let result = fs::execute_batch_edit(&call).await.map_err(|e| e.to_string())?;
-			Ok::<String, String>(append_hints(result))
+			Ok::<(String, Vec<String>), String>((result, request_ctx::drain_hints()))
 		})
 		.await?;
-		self.edit_response(context, result, check).await
+		self.edit_response(context, result, hints, check).await
 	}
 
 	#[tool(
@@ -805,7 +821,7 @@ impl OctofsServer {
 		context: RequestContext<RoleServer>,
 		Parameters(params): Parameters<ShellParams>,
 	) -> Result<CallToolResponse, String> {
-		self.run_shell(context, params, String::new()).await
+		self.run_shell(context, params, String::new(), Vec::new()).await
 	}
 }
 
@@ -1106,14 +1122,14 @@ impl ServerHandler for OctofsServer {
 			fs::background::JobStatus::Running => TaskPayload::Working,
 			fs::background::JobStatus::Exited(_) if view.cancel_requested => TaskPayload::Cancelled,
 			fs::background::JobStatus::Exited(code) => {
-				let hints = self
+				let (edit_tail, hints) = self
 					.task_hints
 					.lock()
 					.ok()
-					.and_then(|hints| hints.get(&id).cloned())
+					.and_then(|task_hints| task_hints.get(&id).cloned())
 					.unwrap_or_default();
 				TaskPayload::Completed {
-					result: job_result(code, &view.output, &hints),
+					result: job_result(code, &view.output, &edit_tail, &hints),
 				}
 			}
 		};
@@ -1155,19 +1171,24 @@ impl ServerHandler for OctofsServer {
 #[path = "server_tests.rs"]
 mod server_tests;
 
-/// Drain this request's hints and append them to the tool result.
-/// Called after tool execution (inside the request scope) to surface guidance to the LLM.
-fn append_hints(mut result: String) -> String {
-	let hints = request_ctx::drain_hints();
+/// `_meta` key that marks a text block as hints for the model, not tool output.
+const HINT_META_KEY: &str = "io.muvon/hint";
+
+/// `content` followed by `hints` (guidance for the model) in a text block of their own,
+/// marked with [`HINT_META_KEY`]. Appended to the output text, they would break output a
+/// program parses (`JSON.parse` in a script); a client that hands output to a program keeps
+/// the marked block for the model.
+fn with_hints(mut content: Vec<ContentBlock>, hints: &[String]) -> Vec<ContentBlock> {
 	if !hints.is_empty() {
-		result.push_str("\n\n");
-		for hint in hints {
-			result.push_str("⚠️ ");
-			result.push_str(&hint);
-			result.push('\n');
-		}
+		let text = hints
+			.iter()
+			.map(|hint| format!("⚠️ {hint}"))
+			.collect::<Vec<_>>()
+			.join("\n");
+		let meta = MetaObject(JsonObject::from_iter([(HINT_META_KEY.to_string(), true.into())]));
+		content.push(ContentBlock::Text(TextContent::new(text).with_meta(meta)));
 	}
-	result
+	content
 }
 // ── Tool parameter schemas ─────────────────────────────────────────────────────
 
