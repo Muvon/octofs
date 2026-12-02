@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.29.2] - 2026-12-02
+
+### 🔄 Other Changes
+
+2 maintenance, dependency, and tooling updates not listed individually.
+
 ## [0.29.1] - 2026-12-02
 
 Hints are now separate from tool output.
