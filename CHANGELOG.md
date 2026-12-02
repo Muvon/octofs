@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.29.3] - 2026-12-02
+
+Filesystem views and batch edit inputs are now validated.
+
+### 🐛 Bug Fixes & Stability
+
+- **mcp**: validate filesystem view and batch edit inputs `510b9699`
+
 ## [0.29.2] - 2026-12-02
 
 ### 🔄 Other Changes
