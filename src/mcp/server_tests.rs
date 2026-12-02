@@ -914,6 +914,56 @@ async fn view_reads_several_files_in_one_call() {
 	assert!(ranged.contains("\n\nseveral_b.txt:\n1:"), "{ranged}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn audited_view_ranges_without_default_path() {
+	let (client, _server_task, _unsolicited) = connect().await;
+	let file = tempfile::NamedTempFile::new().unwrap();
+	tokio::fs::write(file.path(), "first\nsecond\n").await.unwrap();
+	let call = |arguments: serde_json::Value| {
+		client.call_tool(CallToolRequestParams::new("view").with_arguments(arguments.as_object().unwrap().clone()))
+	};
+	let named = call(json!({"ranges": [{"path": file.path(), "start": 2}]}))
+		.await
+		.unwrap();
+	assert_ne!(named.is_error, Some(true), "{:?}", named.content);
+	assert!(
+		matches!(&named.content[0], ContentBlock::Text(t) if t.text.contains("second") && !t.text.contains("first"))
+	);
+	for bad in [
+		json!({}),
+		json!({"ranges":[]}),
+		json!({"ranges":[{"path":file.path()}, {"start":1}]}),
+	] {
+		let result = call(bad).await.unwrap();
+		assert_eq!(result.is_error, Some(true), "{:?}", result.content);
+	}
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn audited_batch_target_conflict_never_writes() {
+	let (client, _server_task, _unsolicited) = connect().await;
+	let root = tempfile::tempdir().unwrap();
+	let a = root.path().join("a");
+	let b = root.path().join("b");
+	for file in [&a, &b] {
+		tokio::fs::write(file, "original\n").await.unwrap();
+	}
+	for path in [json!(b), json!(3)] {
+		let args = json!({"path": a, "operations":[
+			{"operation":"insert", "start":0, "content":"first"},
+			{"operation":"insert", "start":-1, "path":path, "content":"last"}
+		]});
+		let result = client
+			.call_tool(CallToolRequestParams::new("batch_edit").with_arguments(args.as_object().unwrap().clone()))
+			.await
+			.unwrap();
+		assert_eq!(result.is_error, Some(true), "{:?}", result.content);
+		for file in [&a, &b] {
+			assert_eq!(tokio::fs::read(file).await.unwrap(), b"original\n");
+		}
+	}
+}
+
 /// A span of `ranges` defaults every field, so a caller names only what differs: the
 /// file, the first line or the last.
 #[tokio::test(flavor = "multi_thread")]
@@ -933,6 +983,44 @@ async fn view_range_items_take_an_optional_path_and_require_nothing() {
 			.is_none_or(|required| required.is_empty()),
 		"every field of a span has a default: {range}"
 	);
+}
+
+/// Keep relation and mode requirements on the *served* schemas, after the client-facing
+/// normalization. A serializer that drops these still generates valid-looking flat objects.
+#[tokio::test(flavor = "multi_thread")]
+async fn served_schemas_keep_conditional_tool_arguments() {
+	let (client, _server_task, _) = connect_legacy().await;
+	let tools = client.list_tools(None).await.unwrap();
+	let schema = |name: &str| &tools.tools.iter().find(|t| t.name == name).unwrap().input_schema;
+	let view = schema("view");
+	assert_eq!(view["if"]["not"]["required"], json!(["path"]));
+	assert_eq!(
+		view["then"]["properties"]["ranges"]["items"]["required"],
+		json!(["path"])
+	);
+	assert_eq!(view["properties"]["ranges"]["minItems"], 1);
+	let modes = &view["dependentSchemas"];
+	assert_eq!(modes["ast"]["then"]["required"], json!(["content"]));
+	assert_eq!(modes["flags"]["then"]["properties"]["content"], false);
+	assert_eq!(modes["flags"]["else"]["then"]["required"], json!(["content"]));
+
+	let symbol = schema("symbol");
+	assert_eq!(
+		symbol["if"]["properties"]["relation"]["enum"],
+		json!(["imports", "imported_by"])
+	);
+	assert_eq!(symbol["then"]["required"], json!(["path"]));
+	assert_eq!(symbol["else"]["required"], json!(["name"]));
+	assert_eq!(symbol["else"]["if"]["properties"]["relation"]["const"], "path");
+	assert_eq!(symbol["else"]["then"]["required"], json!(["to"]));
+	for guard in [
+		&symbol["then"]["properties"]["path"],
+		&symbol["else"]["properties"]["name"],
+		&symbol["else"]["then"]["properties"]["to"],
+	] {
+		let pattern = regex::Regex::new(guard["pattern"].as_str().unwrap()).unwrap();
+		assert!(!pattern.is_match("") && !pattern.is_match(" ") && pattern.is_match("a"));
+	}
 }
 
 /// `check` runs as `shell` after the edit lands and its output follows the edit result;
@@ -1019,7 +1107,10 @@ fn batch_edit_accepts_content_as_a_list_of_lines() {
 		}],
 	}))
 	.expect("list content is joined");
-	assert_eq!(params.operations[0].content.as_deref(), Some("use a::B;\nuse c::D;"));
+	let super::BatchEditOperation::Replace { payload, .. } = &params.operations[0] else {
+		panic!("expected replace")
+	};
+	assert_eq!(payload.content.as_deref(), Some("use a::B;\nuse c::D;"));
 }
 
 #[test]
@@ -1061,16 +1152,32 @@ fn edit_schemas_allow_integers_only_as_anchors() {
 		.expect("copy_from start takes line numbers");
 	assert!(copy_start.get("enum").is_none(), "copy_from start: {copy_start}");
 	let schema = serde_json::to_value(rmcp::schemars::schema_for!(super::BatchEditOperation)).expect("schema json");
-	let properties = &schema["properties"];
-	assert_eq!(properties["end"]["type"], "string", "end: {}", properties["end"]);
-	assert!(properties["end"].get("anyOf").is_none(), "end: {}", properties["end"]);
-	let integer_start = properties["start"]["anyOf"]
+	let variants = schema["oneOf"]
 		.as_array()
-		.expect("start anyOf")
+		.expect("operation discriminates insert and replace");
+	let properties = |operation: &str| {
+		&variants
+			.iter()
+			.find(|v| v["properties"]["operation"]["const"] == operation)
+			.unwrap()["properties"]
+	};
+	let replace = properties("replace");
+	let pattern = regex::Regex::new(replace["start"]["pattern"].as_str().expect("id pattern")).unwrap();
+	for key in ["start", "end"] {
+		assert_eq!(replace[key]["type"], "string");
+		assert!(replace[key].get("anyOf").is_none());
+		assert_eq!(replace[key]["pattern"], pattern.as_str());
+	}
+	for (id, valid) in [("1:zA", true), ("1:??", false), ("0:aa", false), ("aa", false)] {
+		assert_eq!(pattern.is_match(id), valid, "{id}");
+	}
+	let insert = properties("insert");
+	assert!(insert.get("end").is_none());
+	let start = insert["start"]["anyOf"].as_array().expect("insert positions");
+	assert!(start
 		.iter()
-		.find(|variant| variant["type"] == "integer")
-		.expect("start keeps an integer variant");
-	assert_eq!(integer_start["enum"], anchors, "start: {}", properties["start"]);
+		.any(|v| v["type"] == "string" && v["pattern"] == pattern.as_str()));
+	assert!(start.iter().any(|v| v["type"] == "integer" && v["enum"] == anchors));
 }
 
 #[test]
@@ -1402,7 +1509,15 @@ async fn text_edit_lists_edits_first_and_has_no_apply_patch() {
 	assert!(tool.input_schema["properties"].get("patch").is_none());
 	assert!(tool.input_schema["properties"].get("edits").is_some());
 	let description = tool.description.as_ref().unwrap();
-	assert!(description.starts_with("str_replace: edits"));
+	let example = description
+		.strip_prefix("str_replace: edits example: ")
+		.expect("lead with the edits form")
+		.split_once(". ")
+		.expect("complete example")
+		.0;
+	let args: super::TextEditParams = serde_json::from_str(example).expect("callable example");
+	assert!(matches!(args.command, super::TextEditCommand::StrReplace));
+	assert_eq!(args.edits.unwrap().len(), 1);
 	assert!(!description.contains("apply_patch"));
 }
 

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// File operations module - handling file viewing, creation, and basic manipulation
+//! File viewing, creation and basic manipulation.
 
 use super::remote::{io_create_dir_all, io_exists, io_is_file, io_metadata, io_read_capped, io_write, PathSource};
 use super::search::{self, SearchOutput, ViewFlags};
@@ -123,7 +123,7 @@ pub(crate) async fn read_view_file(source: &PathSource) -> Result<String> {
 		.await
 		.map_err(|e| anyhow!("Permission denied. Cannot read file: {}", e))?
 		.ok_or_else(|| anyhow!("File is too large (>5MB)"))?;
-	String::from_utf8(bytes).map_err(|e| anyhow!("Permission denied. Cannot read file: {}", e))
+	String::from_utf8(bytes).map_err(|e| anyhow!("Cannot view {} as UTF-8 text: {}", source.display(), e.utf8_error()))
 }
 
 // View the content of a file with line identifiers and an optional line range.

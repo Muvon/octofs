@@ -40,6 +40,18 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn audited_invalid_utf8_is_not_a_permission_error() {
+		let file = NamedTempFile::new().unwrap();
+		fs::write(file.path(), [0xff]).await.unwrap();
+		let call = McpToolCall::test_call("view", json!({"path": file.path(), "start": 1}));
+		let message = execute_view(&call).await.unwrap_err().to_string();
+		assert!(
+			message.contains("UTF-8") && !message.contains("Permission denied"),
+			"{message}"
+		);
+	}
+
+	#[tokio::test]
 	async fn view_image_path_is_served_as_an_image_and_never_as_text() {
 		let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
 		let file = tempfile::Builder::new().suffix(".png").tempfile().unwrap();

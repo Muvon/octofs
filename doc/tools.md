@@ -38,8 +38,9 @@ One tool, several read modes, selected by the parameters:
   lines. `.spill` files (saved tool output) are shown as stored, without added ids.
 - **Several files in one call** — `path: "a.rs|b.rs"` (up to 32 paths) views each
   path with the call's other parameters, and a `ranges` span may name its own
-  `path`. Each path comes back as a section headed by `path:` (`view_sections`,
-  `fs/core.rs`). A path that cannot be read is reported in its section, and the
+  `path`. Omit the top-level path only when every span names its file, e.g.
+  `{"ranges":[{"path":"a.rs","end":5},{"path":"b.rs","start":20}]}`. Each path comes back
+  as a section headed by `path:` (`view_sections`, `fs/core.rs`). A path that cannot be read is reported in its section, and the
   call fails only when none can be read. An image in the list is named, not
   returned. A read that would take the result past `MAX_RESULT_BYTES` is named
   instead of returned and dropped from the view cache. A path that exists as
@@ -201,7 +202,9 @@ the delta cache.
 
 **Modules:** `fs/core.rs`, `fs/text_editing.rs`
 
-Applies up to 50 `insert`/`replace` operations to one file atomically.
+Applies 1–50 `insert`/`replace` operations to one file atomically. Supply the target
+`path` once at the top level. If an operation repeats a path, it must match;
+conflicting targets reject the entire batch. A `copy_from.path` is a source, not a target.
 
 - **Targets are line ids** (`"12:xx"`) from `view` or edit output. Each target
   is verified against the current file content (`verify_line_id`,

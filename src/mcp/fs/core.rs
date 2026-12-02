@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Core functionality and shared utilities for file system operations
+//! Core functionality and shared utilities for file system operations.
 
 use super::super::McpToolCall;
 use super::remote::{
@@ -633,9 +633,10 @@ pub async fn execute_view(call: &McpToolCall) -> Result<String> {
 
 /// The `path` parameter of a view: one path, or several joined with `|`. An array is
 /// rejected with a pointer to that form.
-fn view_path(call: &McpToolCall) -> Result<String> {
+fn view_path(call: &McpToolCall) -> Result<Option<&str>> {
 	match call.parameters.get("path") {
-		Some(Value::String(s)) if !s.trim().is_empty() => Ok(s.clone()),
+		None | Some(Value::Null) => Ok(None),
+		Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s)),
 		Some(Value::Array(_)) => bail!(
 			"`path` must be a string. To view several paths in one call, join them with `|`, e.g. \"src/a.rs|src/b.rs\"."
 		),
@@ -646,8 +647,8 @@ fn view_path(call: &McpToolCall) -> Result<String> {
 /// The image block `view` returns for an image path. Checked before any text
 /// rendering: a `.png` read as text is an invalid-UTF-8 error, not a picture.
 pub async fn execute_view_image(call: &McpToolCall) -> Result<Option<file_ops::ImageView>> {
-	let path = view_path(call)?;
-	file_ops::view_image_spec(&resolve_path_source(&path, &call.workdir), &path).await
+	let Some(path) = view_path(call)? else { return Ok(None) };
+	file_ops::view_image_spec(&resolve_path_source(path, &call.workdir), path).await
 }
 
 /// Symbol navigation moved to the `symbol` tool. A `view` call that still
@@ -677,28 +678,29 @@ fn reject_moved_symbol_params(call: &McpToolCall) -> Result<()> {
 
 async fn render_view(call: &McpToolCall) -> Result<String> {
 	reject_moved_symbol_params(call)?;
-	let path = view_path(call)?;
+	let Some(path) = view_path(call)? else {
+		if let Some(reads) = ranges_by_file(call, &[])? {
+			return view_sections(call, reads).await;
+		}
+		bail!("Missing `path`: pass a path or a nonempty `ranges` list with a path on every span.");
+	};
 
 	// A background job's resource link reads like a file. Models try `view` on it
 	// first, and a client's generic resource reader may sit behind tool search
 	// (Claude Code's ReadMcpResourceTool is deferred), costing a round trip.
-	if let Some(id) = super::background::job_id_from_uri(&path) {
+	if let Some(id) = super::background::job_id_from_uri(path) {
 		return super::background::resource_text(id).ok_or_else(|| anyhow!("No such background job: {path}"));
 	}
 
-	let source = resolve_path_source(&path, &call.workdir);
+	let source = resolve_path_source(path, &call.workdir);
 	let exists = io_exists(&source).await?;
 	// A path that does not exist as written and holds `|` lists several paths: the
 	// roots of one search with `content`, otherwise a view of each.
 	let listed = !exists && path.contains('|');
 	if listed && searches_content(call) {
-		return search_path_alternatives(call, &path).await;
+		return search_path_alternatives(call, path).await;
 	}
-	let paths = if listed {
-		split_path_list(&path)?
-	} else {
-		vec![path.as_str()]
-	};
+	let paths = if listed { split_path_list(path)? } else { vec![path] };
 
 	// `ranges` whose items name files of their own: one read per file.
 	if let Some(reads) = ranges_by_file(call, &paths)? {
@@ -712,10 +714,10 @@ async fn render_view(call: &McpToolCall) -> Result<String> {
 		return view_sections(call, reads).await;
 	}
 	if exists {
-		return view_existing_path(call, &path, &source).await;
+		return view_existing_path(call, path, &source).await;
 	}
 
-	Err(path_not_found(call, &path, &source).await)
+	Err(path_not_found(call, path, &source).await)
 }
 
 /// The error for a path that does not exist. It names the path and where it resolved
@@ -770,6 +772,9 @@ fn ranges_by_file(call: &McpToolCall, call_paths: &[&str]) -> Result<Option<Vec<
 	for (index, item) in items.iter().enumerate() {
 		let named;
 		let paths = match item.get("path") {
+			None | Some(Value::Null) if call_paths.is_empty() => {
+				bail!("`ranges[{index}].path` is required without a top-level path.")
+			}
 			None | Some(Value::Null) => call_paths,
 			Some(Value::String(path)) if !path.trim().is_empty() => {
 				named = [path.trim()];

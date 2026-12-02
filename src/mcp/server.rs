@@ -326,6 +326,9 @@ fn unknown_task(id: &str) -> ErrorData {
 /// any sane client idle timeout so a single missed beat cannot cancel the call.
 const SHELL_HEARTBEAT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Edit output and hints retained for the eventual result of a promoted task.
+type TaskHints = HashMap<String, (String, Vec<String>)>;
+
 /// MCP server with per-session working directory isolation.
 #[derive(Debug, Clone)]
 pub struct OctofsServer {
@@ -339,7 +342,7 @@ pub struct OctofsServer {
 	/// What a shell call that became a task adds to the task's result, keyed by job id:
 	/// the result of the edit whose `check` it runs, and the hints raised when it started.
 	/// The task's result is built after that request ended, so they are kept for it.
-	task_hints: Arc<std::sync::Mutex<HashMap<String, (String, Vec<String>)>>>,
+	task_hints: Arc<std::sync::Mutex<TaskHints>>,
 }
 
 impl OctofsServer {
@@ -604,7 +607,8 @@ impl OctofsServer {
 			idempotent_hint = true,
 			open_world_hint = false
 		),
-		description = "Read files, list directories, search content. Lines render as `N:hh content`: the line id \
+		description = "Read files, list directories, search content. Use pattern for filenames; `flags: i` needs content, \
+			`ast: true` needs a code pattern in content, and `flags: s` alone outlines code. Lines render as `N:hh content`: the line id \
 			`N:hh`, one space, then the line as stored, indentation included. Copy `N:hh` verbatim — it \
 			is the line id `batch_edit` takes; content sent to edit tools is raw text without `N:hh` \
 			prefixes; `.spill` files (saved tool output) are shown as stored. Listings are \
@@ -657,7 +661,8 @@ impl OctofsServer {
 			idempotent_hint = true,
 			open_world_hint = false
 		),
-		description = "Code navigation that starts from a symbol name. `relation` picks what comes back. \
+		description = "Look up a symbol by `name` (not `pattern`, which filters filenames). Imports take `path` instead; \
+			a path query takes `name` and `to`. `relation` picks what comes back. \
 			`definition` (default) returns the symbol's source and `references` every use of it, by name \
 			in a file or under a directory, as `N:hh content` lines whose ids feed `batch_edit`. The \
 			graph relations list one hop per line as `path:line  kind  Owner::name`, grouped by `depth \
@@ -707,7 +712,8 @@ impl OctofsServer {
 			idempotent_hint = false,
 			open_world_hint = false
 		),
-		description = "str_replace: edits [{path?, old_text, new_text, replace_all?}] apply in order, atomically \
+		description = "str_replace: edits example: {\"command\":\"str_replace\",\"edits\":[{\"path\":\"a.txt\",\"old_text\":\"one\",\"new_text\":\"two\"}]}. \
+			Replacements [{path?, old_text, new_text, replace_all?}] apply in order, atomically \
 			across files; each path defaults to the call's path. A single replacement can instead use \
 			path, old_text, new_text, and optional replace_all at the call level. Text is raw file text \
 			(real newlines, no `N:hh` prefixes); old_text must match exactly once, or set replace_all: \
@@ -1193,12 +1199,39 @@ fn with_hints(mut content: Vec<ContentBlock>, hints: &[String]) -> Vec<ContentBl
 // ── Tool parameter schemas ─────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
+#[schemars(extend("if" = {"not":{"required":["path"]}}))]
+#[schemars(extend("then" = {"required":["ranges"],"properties":{"ranges":{"items":{"required":["path"]}}}}))]
+#[schemars(extend("dependentSchemas" = {
+	"ast": {
+		"if": {"properties":{"ast":{"const":true}}},
+		"then": {"required":["content"], "properties":{
+			"content":{"pattern":r"\S"}, "regex":{"const":false}, "flags":{"pattern":"^[-ncl]*$"},
+			"start":false, "end":false, "ranges":false
+		}}
+	},
+	"flags": {
+		"if":{"properties":{"flags":{"pattern":"s"}}},
+		"then":{"properties":{"flags":{"pattern":"^[-ns]*$"}, "content":false, "start":false, "end":false, "ranges":false}},
+		"else":{
+			"if":{"properties":{"flags":{"pattern":"[ciov]"}}},
+			"then":{"required":["content"], "properties":{"content":{"pattern":r"\S"}}}
+		}
+	}
+}))]
+#[schemars(extend("examples" = [
+	{"path":"src","pattern":"*.rs"},
+	{"path":"src","content":"error","flags":"i"},
+	{"path":"src","ast":true,"content":"$OBJ.unwrap()"},
+	{"path":"src","flags":"s"}
+]))]
 pub struct ViewParams {
 	/// File or directory. `a|b` names several paths (max 32): each is viewed with the call's
 	/// other parameters, or all are searched with `content`. Remote:
 	/// ssh://[user@]host[:port]/path (host may be an ~/.ssh/config alias); `ssh://host` is the
-	/// login home, `ssh://host/~/dir` is relative to it.
-	pub path: String,
+	/// login home, `ssh://host/~/dir` is relative to it. Omit only when every range names its own file.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(extend("pattern" = r"\S"))]
+	pub path: Option<String>,
 	/// First line (inclusive): line id or integer (negative counts from the end, -1 = last).
 	/// Default: line 1.
 	#[serde(default)]
@@ -1214,8 +1247,9 @@ pub struct ViewParams {
 	/// ones merged; gaps show as `[... N lines omitted]`. Not combined with `start`/`end` or
 	/// `content`.
 	#[serde(default)]
+	#[schemars(length(min = 1))]
 	pub ranges: Option<Vec<ViewRange>>,
-	/// Ripgrep -g globs bounding listings and searches: without `/` a name at any depth,
+	/// Filename filter, not search text. Ripgrep -g globs: without `/` a name at any depth,
 	/// with `/` the relative path; `*`, `**`, `?`, `[abc]`, `{rs,toml}`, leading `!`; `|`
 	/// joins ordered globs (later wins), e.g. `**/*.rs|!target/**`. Applied after
 	/// gitignore/hidden filtering; one line, max 4096 bytes, 64 globs.
@@ -1250,6 +1284,7 @@ pub struct ViewParams {
 	/// itself when it is a file.
 	/// `s` (alone, no `content`/`start`/`end`/`ranges`): the structural outline.
 	#[serde(default)]
+	#[schemars(extend("pattern" = "^[-cilnosv]*$"))]
 	pub flags: Option<String>,
 	/// Not a parameter of `view`: kept only so a call that still passes `symbol` reaches
 	/// the error naming the `symbol` tool, instead of serde dropping the key and the call
@@ -1279,6 +1314,13 @@ pub enum SymbolRelation {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
+#[schemars(extend("if" = {"required":["relation"],"properties":{"relation":{"enum":["imports","imported_by"]}}}))]
+#[schemars(extend("then" = {"required":["path"],"properties":{"path":{"pattern":r"\S"},"name":false,"to":false}}))]
+#[schemars(extend("else" = {
+	"required":["name"], "properties":{"name":{"pattern":r"\S"}},
+	"if":{"required":["relation"],"properties":{"relation":{"const":"path"}}},
+	"then":{"required":["to"],"properties":{"to":{"pattern":r"\S"}}}, "else":{"properties":{"to":false}}
+}))]
 pub struct SymbolParams {
 	/// Symbol name, or `Owner::name`. `*` wildcards (e.g. "handle_*") work with `definition` and
 	/// `references` only. Required, except for `imports` and `imported_by`, which take a file.
@@ -1298,8 +1340,7 @@ pub struct SymbolParams {
 	/// `path` only (and required there): the symbol to reach from `name`.
 	#[serde(default)]
 	pub to: Option<String>,
-	/// `definition`/`references` in a directory: ripgrep -g globs over the files searched, as in
-	/// `view`.
+	/// Filename glob filter for `definition`/`references` in a directory, not a symbol name.
 	#[serde(default)]
 	pub pattern: Option<String>,
 	/// `definition`/`references` in a directory: directory depth bound. Default: unlimited.
@@ -1320,7 +1361,8 @@ pub struct SymbolParams {
 #[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ViewRange {
-	/// File of this span. Default: the call's `path` (every path of an `a|b` list).
+	/// File of this span. Required without a top-level path; otherwise defaults to the call's path(s).
+	#[schemars(extend("pattern" = r"\S"))]
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub path: Option<String>,
 	/// First line (inclusive). Default: line 1.
@@ -1349,11 +1391,15 @@ fn line_endpoint_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
 	})
 }
 
-/// JSON schema for an edit target only a line id can name: a replace range end.
+// Canonical id printed by view: one-based line number and two ASCII hash letters.
+const EDIT_LINE_ID_PATTERN: &str = "^[1-9][0-9]*:[A-Za-z]{2}$";
+
+/// A replace endpoint always names a verified line, never a file boundary.
 fn line_id_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
 	schemars::json_schema!({
 		"description": "Line id \"N:hh\" from view/edit output.",
 		"type": "string",
+		"pattern": EDIT_LINE_ID_PATTERN,
 		"examples": ["12:xx"]
 	})
 }
@@ -1365,7 +1411,7 @@ fn edit_anchor_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
 	schemars::json_schema!({
 		"description": "Line id \"N:hh\" from view/edit output, or 0 (file start) / -1 (end) where an insert position is allowed.",
 		"anyOf": [
-			{ "type": "string" },
+			{ "type": "string", "pattern": EDIT_LINE_ID_PATTERN },
 			{ "type": "integer", "enum": [0, -1] }
 		],
 		"examples": ["12:xx", -1]
@@ -1422,24 +1468,31 @@ pub struct TextEditParams {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum BatchEditOperationType {
-	Insert,
-	Replace,
+#[serde(tag = "operation", rename_all = "snake_case")]
+pub enum BatchEditOperation {
+	#[schemars(extend("not" = {"required":["end"]}))]
+	Insert {
+		/// Insert after this line id, or at 0 (file start) / -1 (end).
+		#[schemars(schema_with = "edit_anchor_schema")]
+		start: serde_json::Value,
+		#[serde(flatten)]
+		payload: BatchEditPayload,
+	},
+	Replace {
+		/// First line to replace (inclusive), as a line id from this file.
+		#[schemars(schema_with = "line_id_schema")]
+		start: serde_json::Value,
+		/// Last line to replace (inclusive), as a line id. Default: start.
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		#[schemars(schema_with = "line_id_schema")]
+		end: Option<serde_json::Value>,
+		#[serde(flatten)]
+		payload: BatchEditPayload,
+	},
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
-pub struct BatchEditOperation {
-	/// `insert` (after `start`) or `replace` (`start`..`end`).
-	pub operation: BatchEditOperationType,
-	/// Line id in the file before this call: first line to replace, or the anchor to insert after
-	/// (for `insert` also the integers 0 = file start, -1 = after the last line).
-	#[schemars(schema_with = "edit_anchor_schema")]
-	pub start: serde_json::Value,
-	/// `replace` only: last line to replace (inclusive), as a line id. Default: `start`.
-	#[serde(default)]
-	#[schemars(schema_with = "line_id_schema")]
-	pub end: Option<serde_json::Value>,
+pub struct BatchEditPayload {
 	/// Raw text to insert or replace with, no `N:hh` prefixes. Omit it when `copy_from` is set.
 	#[serde(
 		default,
@@ -1498,7 +1551,7 @@ pub struct BatchEditParams {
 	/// File to edit (ssh://user@host:port/path for remote).
 	pub path: String,
 	/// Operations on this one file (max 50).
-	#[schemars(length(max = 50))]
+	#[schemars(length(min = 1, max = 50))]
 	pub operations: Vec<BatchEditOperation>,
 	/// Shell command run after a successful edit, exactly as `shell` runs it (see the tool
 	/// description).
@@ -1526,36 +1579,25 @@ impl<'de> Deserialize<'de> for BatchEditParams {
 		}
 
 		let mut raw = Raw::deserialize(deserializer)?;
-		let mut per_op: Vec<String> = Vec::new();
+		let mut target = raw.path;
 		for op in &mut raw.operations {
-			if let Some(obj) = op.as_object_mut() {
-				if let Some(serde_json::Value::String(p)) = obj.remove("path") {
-					per_op.push(p);
+			let Some(value) = op.as_object_mut().and_then(|obj| obj.remove("path")) else {
+				continue;
+			};
+			let serde_json::Value::String(path) = value else {
+				return Err(serde::de::Error::custom("operation path must be a string"));
+			};
+			match &target {
+				Some(target) if target != &path => {
+					return Err(serde::de::Error::custom(
+						"batch_edit edits a single file: all supplied paths must agree; issue one batch_edit per file",
+					))
 				}
+				None => target = Some(path),
+				_ => {}
 			}
 		}
-
-		let path = match raw.path {
-			Some(p) => p,
-			None => {
-				let mut unique: Vec<&String> = Vec::new();
-				for p in &per_op {
-					if !unique.contains(&p) {
-						unique.push(p);
-					}
-				}
-				match unique.as_slice() {
-					[only] => (*only).clone(),
-					[] => return Err(serde::de::Error::missing_field("path")),
-					_ => {
-						return Err(serde::de::Error::custom(
-							"batch_edit edits a single file, but the operations name different paths; \
-							 issue one batch_edit per file",
-						))
-					}
-				}
-			}
-		};
+		let path = target.ok_or_else(|| serde::de::Error::missing_field("path"))?;
 
 		let operations = raw
 			.operations
