@@ -16,7 +16,7 @@
 //! plus the graph methods (imports, calls, class inheritance, import
 //! resolution) that TypeScript, PHP, Python and Svelte reuse in part.
 
-use super::{enclosing_owner, CalleeSyntax, SymbolKind};
+use super::{contains_identifier, enclosing_owner, CalleeSyntax, SymbolKind};
 use super::{parse_call_target, path_ends_with_name, simple_type_name, CallTarget, Language, TypeRelationKind};
 use super::{PatternGrammar, DOLLAR_EXPANDO};
 use super::{C_STYLE_COMMENTS, FUNCTION_KEYWORD};
@@ -156,7 +156,9 @@ impl Language for JavaScript {
 	// a multi-line list starts with `}`.
 	fn line_may_reexport(&self, line: &str, name: &str, _path: &str) -> bool {
 		let text = line.trim_start();
-		(text.starts_with("export") || text.starts_with('}')) && self.line_may_import(line, name)
+		// A declaration or another statement can precede the export on a
+		// minified line. This is only a candidate filter, not a parser.
+		(contains_identifier(text, "export") || text.starts_with('}')) && self.line_may_import(text, name)
 	}
 
 	// JavaScript has a single parent, and `extends` stays on the parent's line.
@@ -409,7 +411,9 @@ pub(crate) fn import_bindings(node: Node, contents: &str, imports: &[String]) ->
 		.next()
 		.unwrap_or_default()
 		.trim();
-	if clause == "export *" {
+	// The star is a direct token only on a wildcard re-export, independent
+	// of whitespace in e.g. `export*from"./m"`.
+	if node.kind() == "export_statement" && node.children(&mut node.walk()).any(|child| child.kind() == "*") {
 		bindings.push(ImportBinding {
 			local_name: WILDCARD.to_string(),
 			imported_name: Some(WILDCARD.to_string()),

@@ -507,3 +507,14 @@ fn the_files_of_a_directory_are_one_package_and_an_import_can_name_the_directory
 		["db".to_string(), "store".to_string()]
 	);
 }
+
+#[test]
+fn interface_methods_belong_only_to_the_interface_that_declares_them() {
+	let source = "package api\ntype Alias = interface { Read() }\ntype Holder struct { field interface { Other() } }";
+	let tree = parse(source);
+	let owners: Vec<_> = nodes_of_kind(&tree, "method_elem")
+		.into_iter()
+		.map(|node| Go {}.extract_symbol_owner(node, source))
+		.collect();
+	assert_eq!(owners, [Some("Alias".to_string()), None]);
+}

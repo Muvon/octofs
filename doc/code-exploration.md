@@ -66,7 +66,7 @@ says why.
 | Python | yes | yes | `import`, `from ... import`; absolute imports looked up from the file's directory and each directory above it | yes | none defined | none | an `__init__.py` passes on what it imports; any other file only through `import *` |
 | JavaScript | yes | yes | `import`, `require('./x')`, dynamic `import('./x')` | yes | `new Foo` reaches the class | none | `export ... from` (named, aliased, `export *`) |
 | TypeScript, TSX | yes (TSX files use the TSX grammar) | yes | as JavaScript | yes | `new Foo` reaches the class | none | as JavaScript |
-| Go | yes | yes | `import` | yes: embedded struct fields and interfaces | none: Go has no constructor syntax | by directory | none |
+| Go | yes | yes, including named interface methods; receiver-only matches are guesses | `import` | yes: embedded struct fields and interfaces | none: Go has no constructor syntax | by directory | none |
 | Java | yes | yes, including calls written with a package path (`com.acme.Util.run()`) | `import`, including static, nested-class and wildcard | yes | constructors; `new Foo()` reaches the class | by declared `package` | none |
 | C, C++ | yes | yes | `#include` | yes | constructors | none: no package concept | a header that includes another header (a source file passes nothing on) |
 | PHP | yes | yes, including static calls written with a namespace path (`\App\Models\User::find()`) | `use`, `require`, `include` | yes | `new Foo` | by declared namespace | none |
@@ -76,7 +76,7 @@ says why.
 | Bash | yes | yes | `source` and `.` | none: Bash has no types | none | none | none |
 | Lua | yes | yes | `require` | none: Lua has no declared inheritance | none | none | none |
 | CSS | no symbol to navigate | none: no calls | `@import` | none | none | none | none |
-| Svelte | the symbols of its `<script>` blocks | through the script, as JavaScript or TypeScript | through the script | through the script | through the script | none | through the script |
+| Svelte | the symbols of its `<script>` blocks | through the script, as JavaScript or TypeScript | resolved by the script language (including TypeScript emitted extensions) | through the script | through the script | none | through the script |
 | Markdown | headings only | none | none | none | none | none | none |
 | JSON | no symbol to navigate | none | none | none | none | none | none |
 

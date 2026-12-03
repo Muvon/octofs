@@ -390,8 +390,8 @@ impl Query {
 							.data()
 							.import_bindings
 							.iter()
-							.filter(|binding| binding.local_name == callee.name)
-							.filter_map(|binding| binding.imported_name.clone()),
+							.filter(|(_, binding)| binding.local_name == callee.name)
+							.filter_map(|(_, binding)| binding.imported_name.clone()),
 					);
 				}
 			}

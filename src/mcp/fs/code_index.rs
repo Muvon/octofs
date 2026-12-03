@@ -423,12 +423,12 @@ fn vec_bytes<T>(items: &Vec<T>) -> usize {
 fn parsed_bytes(source: &ParsedSource) -> usize {
 	let data = source.data();
 	let mut bytes = std::mem::size_of::<ParsedSource>() + text_bytes(&data.path) + text_bytes(&data.language);
-	bytes += vec_bytes(&data.imports) + data.imports.iter().map(text_bytes).sum::<usize>();
+	bytes += vec_bytes(&data.imports) + data.imports.iter().map(|(_, path)| text_bytes(path)).sum::<usize>();
 	for bindings in [&data.import_bindings, &data.inline_imports] {
 		bytes += vec_bytes(bindings)
 			+ bindings
 				.iter()
-				.map(|binding| {
+				.map(|(_, binding)| {
 					text_bytes(&binding.local_name)
 						+ optional_text_bytes(&binding.imported_name)
 						+ text_bytes(&binding.import_path)

@@ -7427,6 +7427,11 @@ mod tests {
 				"2  function  Api::read (guess)",
 			),
 			(
+				"a.go",
+				"package api\ntype Reader interface { Read() error }\nfunc run(r Reader) error { return r.Read() }",
+				"2  function  Reader::Read (guess)",
+			),
+			(
 				"a.d.ts",
 				"declare function external(): void;\n",
 				"1  function  external (guess)",

@@ -59,8 +59,7 @@ impl Language for Svelte {
 
 	// The export may share its line with the opening script tag.
 	fn line_may_reexport(&self, line: &str, name: &str, path: &str) -> bool {
-		line.split('>')
-			.any(|part| JavaScript {}.line_may_reexport(part, name, path))
+		JavaScript {}.line_may_reexport(line, name, path)
 	}
 
 	// A script may be TypeScript, the stricter of the two.
@@ -126,17 +125,31 @@ pub(crate) fn script_sources(contents: &str) -> Vec<ScriptBlock> {
 	script_blocks(tree.root_node(), contents)
 }
 
+/// Only a literal lang attribute selects TypeScript; the same text inside
+/// JavaScript strings or other attributes is not a language declaration.
+fn typescript_attribute(attribute: Node, contents: &str) -> bool {
+	if attribute.kind() != "attribute" {
+		return false;
+	}
+	let mut cursor = attribute.walk();
+	let mut parts = attribute.named_children(&mut cursor);
+	let mut text = || parts.next()?.utf8_text(contents.as_bytes()).ok();
+	text() == Some("lang") && text().is_some_and(|value| matches!(value.trim_matches(['\'', '"']), "ts" | "typescript"))
+}
+
 /// The `<script>` blocks below `root`, language chosen by the `lang` attribute.
 fn script_blocks(root: Node, contents: &str) -> Vec<ScriptBlock> {
 	let mut sources = Vec::new();
 	let mut stack = vec![root];
 	while let Some(node) = stack.pop() {
 		if node.kind() == "script_element" {
-			let script_text = node.utf8_text(contents.as_bytes()).unwrap_or_default();
-			let language = if script_text.contains("lang=\"ts\"")
-				|| script_text.contains("lang='ts'")
-				|| script_text.contains("lang=\"typescript\"")
-			{
+			let language = if node
+				.named_children(&mut node.walk())
+				.filter(|tag| tag.kind() == "start_tag")
+				.any(|tag| {
+					tag.named_children(&mut tag.walk())
+						.any(|attr| typescript_attribute(attr, contents))
+				}) {
 				"typescript"
 			} else {
 				"javascript"

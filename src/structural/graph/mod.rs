@@ -290,14 +290,16 @@ pub fn declaration_graph<S: AsRef<ParsedSource>>(sources: &[S]) -> CodeGraph {
 pub fn resolved_imports(registry: &Arc<FileRegistry>, source: &ParsedSource) -> Vec<Arc<Vec<String>>> {
 	let mut resolver = ImportResolver::with_registry(registry.clone(), &get_language);
 	let data = &source.data;
-	let inline = data.inline_imports.iter().map(|binding| binding.import_path.as_str());
+	let inline = data
+		.inline_imports
+		.iter()
+		.map(|(lang, binding)| (*lang, binding.import_path.trim()));
 	data.imports
 		.iter()
-		.map(String::as_str)
+		.map(|(lang, path)| (*lang, path.trim()))
 		.chain(inline)
-		.map(|import| import.trim())
-		.filter(|import| !import.is_empty())
-		.map(|import| resolver.resolve_for(data, import))
+		.filter(|(_, import)| !import.is_empty())
+		.map(|(lang, import)| resolver.resolve_for(data, lang, import))
 		.filter(|resolved| !resolved.iter().any(|member| member == &data.path))
 		.collect()
 }
@@ -312,11 +314,11 @@ pub fn reexport_sources(registry: &Arc<FileRegistry>, source: &ParsedSource, nam
 	}
 	let mut resolver = ImportResolver::with_registry(registry.clone(), &get_language);
 	let mut files = Vec::new();
-	for binding in &data.import_bindings {
+	for (lang, binding) in &data.import_bindings {
 		let takes_the_name =
 			binding.imported_name.is_some() && (binding.local_name == name || binding.local_name == WILDCARD);
 		if takes_the_name {
-			files.extend(resolver.resolve_for(data, &binding.import_path).iter().cloned());
+			files.extend(resolver.resolve_for(data, lang, &binding.import_path).iter().cloned());
 		}
 	}
 	files
@@ -330,7 +332,7 @@ pub fn reexported_as(registry: &Arc<FileRegistry>, source: &ParsedSource, from: 
 	let data = &source.data;
 	let mut resolver = ImportResolver::with_registry(registry.clone(), &get_language);
 	let mut names = Vec::new();
-	for binding in &data.import_bindings {
+	for (lang, binding) in &data.import_bindings {
 		let Some(imported) = binding.imported_name.as_deref() else {
 			continue;
 		};
@@ -339,7 +341,7 @@ pub fn reexported_as(registry: &Arc<FileRegistry>, source: &ParsedSource, from: 
 			continue;
 		}
 		if resolver
-			.resolve_for(data, &binding.import_path)
+			.resolve_for(data, lang, &binding.import_path)
 			.iter()
 			.any(|path| path == from)
 		{
@@ -427,18 +429,26 @@ fn add_import_edges(graph: &mut CodeGraph, files: &[&SymbolFileData], resolver: 
 		let inline = file
 			.inline_imports
 			.iter()
-			.map(|binding| binding.import_path.as_str())
-			.filter(|path| !file.imports.iter().any(|statement| statement.trim() == path.trim()))
-			.map(|path| (path, true));
-		let statements = file.imports.iter().map(|import| (import.as_str(), false));
-		for (import, is_inline) in statements.chain(inline) {
+			.map(|(lang, binding)| (*lang, binding.import_path.trim()))
+			.filter(|(lang, path)| {
+				!file
+					.imports
+					.iter()
+					.any(|(source, statement)| source == lang && statement.trim() == *path)
+			})
+			.map(|(lang, path)| (lang, path, true));
+		let statements = file
+			.imports
+			.iter()
+			.map(|(lang, import)| (*lang, import.as_str(), false));
+		for (lang, import, is_inline) in statements.chain(inline) {
 			let import = import.trim();
 			if import.is_empty() {
 				continue;
 			}
-			let resolved = resolver.resolve_for(file, import);
+			let resolved = resolver.resolve_for(file, lang, import);
 			let target = match resolved.first() {
-				None if is_inline || resolver.is_optional(file, import) => continue,
+				None if is_inline || resolver.is_optional(lang, import) => continue,
 				None => {
 					let id = format!("{EXTERNAL_ID_PREFIX}{import}");
 					graph.nodes.entry(id.clone()).or_insert_with(|| CodeNode {
@@ -466,7 +476,7 @@ fn add_import_edges(graph: &mut CodeGraph, files: &[&SymbolFileData], resolver: 
 			// A guessed target (found by a name match, not by the path the
 			// import states) is
 			// no more certain than a name-only call edge.
-			let confidence = if !resolved.is_empty() && resolver.is_guess(file, import) {
+			let confidence = if !resolved.is_empty() && resolver.is_guess(file, lang, import) {
 				CONFIDENCE_NAME_ONLY_MAX
 			} else {
 				CONFIDENCE_CERTAIN

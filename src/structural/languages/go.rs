@@ -50,6 +50,7 @@ impl Language for Go {
 		&[
 			("function_declaration", "func"),
 			("method_declaration", "method"),
+			("method_elem", "method"),
 			("type_declaration", "type"),
 		]
 	}
@@ -58,6 +59,7 @@ impl Language for Go {
 		&[
 			"function_declaration",
 			"method_declaration",
+			"method_elem",
 			"type_spec",
 			"type_alias",
 			"const_spec",
@@ -120,7 +122,7 @@ impl Language for Go {
 
 	fn symbol_kind(&self, node: Node, _contents: &str) -> SymbolKind {
 		match node.kind() {
-			"function_declaration" | "method_declaration" => SymbolKind::Function,
+			"function_declaration" | "method_declaration" | "method_elem" => SymbolKind::Function,
 			"type_spec" | "type_alias" => SymbolKind::Type,
 			_ => SymbolKind::Other,
 		}
@@ -138,7 +140,13 @@ impl Language for Go {
 		// are the only way the default name scan resolves them — and grouped
 		// declarations (`type ( A ...; B ... )`) yield one item per spec.
 		// const/var/import declarations declare no single named item.
-		vec!["function_declaration", "method_declaration", "type_spec", "type_alias"]
+		vec![
+			"function_declaration",
+			"method_declaration",
+			"method_elem",
+			"type_spec",
+			"type_alias",
+		]
 	}
 
 	fn extract_imports_exports(&self, node: Node, contents: &str) -> (Vec<String>, Vec<String>) {
@@ -223,6 +231,22 @@ impl Language for Go {
 	}
 
 	fn extract_symbol_owner(&self, node: Node, contents: &str) -> Option<String> {
+		if node.kind() == "method_elem" {
+			// Only an immediately named interface owns its method: an anonymous
+			// interface inside a named struct does not give the struct that method.
+			let mut declaration = node.parent()?.parent()?;
+			while declaration.kind() == "parenthesized_type" {
+				declaration = declaration.parent()?;
+			}
+			if !matches!(declaration.kind(), "type_spec" | "type_alias") {
+				return None;
+			}
+			return declaration
+				.child_by_field_name("name")?
+				.utf8_text(contents.as_bytes())
+				.ok()
+				.map(str::to_owned);
+		}
 		if node.kind() != "method_declaration" {
 			return None;
 		}

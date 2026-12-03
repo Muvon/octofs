@@ -1923,3 +1923,114 @@ fn language_audit_svelte_module_reexport_leads_back_to_the_caller() {
 		&["src/user.ts:2  function  run"],
 	);
 }
+
+#[test]
+#[serial]
+fn graph_gap_same_line_reexport_preserves_reverse_edges() {
+	for ext in ["js", "ts"] {
+		let source = format!("lib/source.{ext}");
+		let user = format!("user.{ext}");
+		for (barrel, name) in [
+			(
+				"const marker = 1; export { original as renamed } from './lib/source';",
+				"renamed",
+			),
+			("function marker(){}export*from'./lib/source';", "original"),
+		] {
+			let root = project(&[
+				(&source, "export function original() {}"),
+				(&format!("other.{ext}"), "export function original() {}"),
+				(&format!("barrel.{ext}"), barrel),
+				(
+					&user,
+					&format!("import {{ {name} }} from './barrel';\nexport function run(){{ {name}(); }}"),
+				),
+				NOISE,
+			]);
+			assert_same(
+				root.path(),
+				GraphRelation::Callers,
+				Some("original"),
+				Some(&source),
+				1,
+				&[&format!("{user}:2  function  run")],
+			);
+			assert_same_path(
+				root.path(),
+				"run",
+				"original",
+				1,
+				&[&format!("{user}:2 run -calls-> {source}:1 original")],
+			);
+		}
+	}
+}
+
+#[test]
+#[serial]
+fn graph_gap_svelte_resolves_imports_with_the_script_language() {
+	let root = project(&[
+		("util.ts", "export function work() {}"),
+		(
+			"Page.svelte",
+			"<script lang='ts'>\nimport { work } from './util.js';\nfunction run() { work(); }\n</script>",
+		),
+		("Plain.svelte", "<script>\nimport { work } from './util.js';\n</script>"),
+		("other.ts", "export function work() {}"),
+		NOISE,
+	]);
+	assert_same(
+		root.path(),
+		GraphRelation::Imports,
+		None,
+		Some("Page.svelte"),
+		1,
+		&["util.ts  file"],
+	);
+	assert_same(
+		root.path(),
+		GraphRelation::Imports,
+		None,
+		Some("Plain.svelte"),
+		1,
+		&["external: ./util.js"],
+	);
+	let (users, _) = scoped(root.path(), GraphRelation::ImportedBy, None, Some("util.ts"), 1);
+	assert_eq!(users, "depth 1:\n  Page.svelte  file");
+	assert_same(
+		root.path(),
+		GraphRelation::Callees,
+		Some("run"),
+		None,
+		1,
+		&["util.ts:1  function  work"],
+	);
+}
+
+#[test]
+#[serial]
+fn graph_gap_go_interface_method_is_an_owned_call_target() {
+	let root = project(&[
+		(
+			"api.go",
+			"package api\ntype Reader interface { Read() error }\nfunc Run(r Reader) error { return r.Read() }",
+		),
+		NOISE,
+	]);
+	assert_same(
+		root.path(),
+		GraphRelation::Callees,
+		Some("Run"),
+		None,
+		1,
+		&["api.go:2  function  Reader::Read (guess)"],
+	);
+	assert_same(
+		root.path(),
+		GraphRelation::Callers,
+		Some("Reader::Read"),
+		None,
+		1,
+		&["api.go:3  function  Run"],
+	);
+}

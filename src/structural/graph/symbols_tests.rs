@@ -321,12 +321,15 @@ fn qualified_and_self_calls_resolve_to_the_correct_owner() {
 #[test]
 fn imported_symbol_alias_resolves_to_original_declaration() {
 	let mut source = file("src/main.js");
-	source.imports = vec!["./utils".to_string()];
-	source.import_bindings = vec![ImportBinding {
-		local_name: "h".to_string(),
-		imported_name: Some("helper".to_string()),
-		import_path: "./utils".to_string(),
-	}];
+	source.imports = vec![("rust", "./utils".to_string())];
+	source.import_bindings = vec![(
+		"rust",
+		ImportBinding {
+			local_name: "h".to_string(),
+			imported_name: Some("helper".to_string()),
+			import_path: "./utils".to_string(),
+		},
+	)];
 	source.calls = vec![call(2, None, "h")];
 	source.symbols = vec![declaration("main", "function", 0, 5)];
 	let mut target = file("src/utils.js");
@@ -341,7 +344,7 @@ fn imported_symbol_alias_resolves_to_original_declaration() {
 #[test]
 fn module_qualified_call_resolves_inside_the_matching_imported_file() {
 	let mut source = file("src/main.js");
-	source.imports = vec!["./utils".to_string(), "./other".to_string()];
+	source.imports = vec![("rust", "./utils".to_string()), ("rust", "./other".to_string())];
 	source.calls = vec![call(2, Some("utils"), "helper")];
 	source.symbols = vec![declaration("main", "function", 0, 5)];
 	let mut utils = file("src/utils.js");
@@ -445,7 +448,7 @@ pub fn main_fn() {
 ";
 	let data = extract_symbols_from_contents(code, &TestLanguage, &lookup).expect("source should parse");
 
-	assert_eq!(data.imports, vec!["std::collections::HashMap"]);
+	assert_eq!(data.imports, vec![("rust", "std::collections::HashMap".to_string())]);
 
 	let symbol = |name: &str| data.symbols.iter().find(|symbol| symbol.name == name).expect("symbol");
 	assert_eq!(symbol("Config").kind, SymbolKind::Struct);
@@ -675,5 +678,19 @@ fn every_name_only_match_is_at_or_below_the_guess_tier() {
 		CONFIDENCE_MODULE_QUALIFIED,
 	] {
 		assert!(tier > CONFIDENCE_NAME_ONLY_MAX, "{tier}");
+	}
+}
+
+#[test]
+fn import_memos_distinguish_the_language_of_the_same_path_in_one_host() {
+	let host = file("Page.svelte");
+	let paths = [host.path.clone(), "util.ts".to_string()];
+	let mut resolver = ImportResolver::new(&paths, &crate::structural::languages::get_language);
+	for _ in 0..2 {
+		assert_eq!(
+			resolver.resolve_for(&host, "typescript", "./util.js").as_slice(),
+			["util.ts"]
+		);
+		assert!(resolver.resolve_for(&host, "javascript", "./util.js").is_empty());
 	}
 }

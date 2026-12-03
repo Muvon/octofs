@@ -130,3 +130,15 @@ fn language_audit_reexport_prefilter_accepts_inline_scripts_not_ordinary_imports
 	}
 	assert!(!lang.line_may_reexport("import { item } from './lib';", "lib", "Barrel.svelte"));
 }
+
+#[test]
+fn script_language_comes_from_the_attribute_not_its_spelling_elsewhere() {
+	for (src, expected) in [
+		("<script lang = 'typescript'>let n: number;</script>", "typescript"),
+		("<script lang=ts>let n: number;</script>", "typescript"),
+		("<script data-lang='ts'>let n;</script>", "javascript"),
+		("<script>const text = \"lang='ts'\";</script>", "javascript"),
+	] {
+		assert_eq!(embedded_sources(src)[0].0, expected, "{src}");
+	}
+}

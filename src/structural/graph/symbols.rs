@@ -115,15 +115,19 @@ pub struct ImportBinding {
 	pub import_path: String,
 }
 
+/// The language that parsed a dependency determines how its path resolves,
+/// even when the declaration lives in an embedded script.
+pub type Sourced<T> = (&'static str, T);
+
 /// Everything the graph builder needs from ONE tree-sitter parse of a file.
 #[derive(Debug, Clone, Default)]
 pub struct FileAstData {
-	pub imports: Vec<String>,
-	pub import_bindings: Vec<ImportBinding>,
+	pub imports: Vec<Sourced<String>>,
+	pub import_bindings: Vec<Sourced<ImportBinding>>,
 	/// The modules the file's calls name inline: one binding per distinct
 	/// qualifier, local name the qualifier as written. Not statements, so
 	/// they never make an external node and bind no unqualified name.
-	pub inline_imports: Vec<ImportBinding>,
+	pub inline_imports: Vec<Sourced<ImportBinding>>,
 	pub exports: Vec<String>,
 	/// The name the file's default export declares, when it has one.
 	pub default_export: Option<String>,
@@ -143,10 +147,10 @@ pub struct FileAstData {
 pub struct SymbolFileData {
 	pub path: String,
 	pub language: String,
-	pub imports: Vec<String>,
-	pub import_bindings: Vec<ImportBinding>,
+	pub imports: Vec<Sourced<String>>,
+	pub import_bindings: Vec<Sourced<ImportBinding>>,
 	/// The modules the file's calls name inline, as in [`FileAstData`].
-	pub inline_imports: Vec<ImportBinding>,
+	pub inline_imports: Vec<Sourced<ImportBinding>>,
 	pub calls: Vec<(u32, CallTarget)>,
 	pub type_relations: Vec<TypeRelationDecl>,
 	pub symbols: Vec<SymbolDecl>,
@@ -169,7 +173,7 @@ pub struct ImportMemo(Mutex<MemoState>);
 #[derive(Default)]
 struct MemoState {
 	registry_id: u64,
-	resolved: HashMap<String, Arc<Vec<String>>>,
+	resolved: HashMap<&'static str, HashMap<String, Arc<Vec<String>>>>,
 }
 
 /// Per entry: the map slot (key header, pointer, control byte) and the shared
@@ -181,35 +185,42 @@ impl ImportMemo {
 		self.0.lock().unwrap_or_else(PoisonError::into_inner)
 	}
 
-	fn get(&self, registry_id: u64, import: &str) -> Option<Arc<Vec<String>>> {
+	fn get(&self, registry_id: u64, language: &'static str, import: &str) -> Option<Arc<Vec<String>>> {
 		let state = self.state();
 		if state.registry_id != registry_id {
 			return None;
 		}
-		state.resolved.get(import).cloned()
+		state.resolved.get(language)?.get(import).cloned()
 	}
 
-	fn insert(&self, registry_id: u64, import: &str, resolved: Arc<Vec<String>>) {
+	fn insert(&self, registry_id: u64, language: &'static str, import: &str, resolved: Arc<Vec<String>>) {
 		let mut state = self.state();
 		if state.registry_id != registry_id {
 			state.registry_id = registry_id;
 			state.resolved.clear();
 		}
-		state.resolved.insert(import.to_string(), resolved);
+		state
+			.resolved
+			.entry(language)
+			.or_default()
+			.insert(import.to_string(), resolved);
 	}
 
 	/// Memory held, for the index's accounting.
 	pub fn bytes(&self) -> usize {
-		self.state()
-			.resolved
-			.iter()
-			.map(|(import, paths)| {
-				MEMO_ENTRY_OVERHEAD_BYTES
-					+ heap_chunk(import.capacity())
-					+ heap_chunk(paths.capacity() * std::mem::size_of::<String>())
-					+ paths.iter().map(|path| heap_chunk(path.capacity())).sum::<usize>()
-			})
-			.sum()
+		let state = self.state();
+		heap_chunk(state.resolved.capacity() * std::mem::size_of::<(&str, HashMap<String, Arc<Vec<String>>>)>())
+			+ state
+				.resolved
+				.values()
+				.flat_map(|imports| imports.iter())
+				.map(|(import, paths)| {
+					MEMO_ENTRY_OVERHEAD_BYTES
+						+ heap_chunk(import.capacity())
+						+ heap_chunk(paths.capacity() * std::mem::size_of::<String>())
+						+ paths.iter().map(|path| heap_chunk(path.capacity())).sum::<usize>()
+				})
+				.sum::<usize>()
 	}
 }
 
@@ -221,7 +232,11 @@ impl Clone for ImportMemo {
 
 impl std::fmt::Debug for ImportMemo {
 	fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-		write!(formatter, "ImportMemo({} imports)", self.state().resolved.len())
+		write!(
+			formatter,
+			"ImportMemo({} imports)",
+			self.state().resolved.values().map(HashMap::len).sum::<usize>()
+		)
 	}
 }
 
@@ -442,10 +457,15 @@ fn visit_node(
 ) {
 	let (imports, exports) = language.extract_imports_exports(node, contents);
 	if !imports.is_empty() {
-		data.import_bindings
-			.extend(language.extract_import_bindings(node, contents, &imports));
+		data.import_bindings.extend(
+			language
+				.extract_import_bindings(node, contents, &imports)
+				.into_iter()
+				.map(|binding| (language.name(), binding)),
+		);
 	}
-	data.imports.extend(imports);
+	data.imports
+		.extend(imports.into_iter().map(|path| (language.name(), path)));
 	data.exports.extend(exports);
 	if let Some(name) = language.default_export_name(node, contents) {
 		data.default_export = Some(name);
@@ -460,9 +480,9 @@ fn visit_node(
 			if !data
 				.inline_imports
 				.iter()
-				.any(|known| known.local_name == binding.local_name)
+				.any(|(_, known)| known.local_name == binding.local_name)
 			{
-				data.inline_imports.push(binding);
+				data.inline_imports.push((language.name(), binding));
 			}
 		}
 		data.calls.push((line, callee));
@@ -683,11 +703,11 @@ impl SymbolIndex {
 				continue;
 			}
 			let mut reexports = ReExports::default();
-			for binding in &file.import_bindings {
+			for (lang, binding) in &file.import_bindings {
 				let Some(imported) = binding.imported_name.as_deref() else {
 					continue;
 				};
-				let resolved = resolver.resolve_for(file, &binding.import_path);
+				let resolved = resolver.resolve_for(file, lang, &binding.import_path);
 				if resolved.is_empty() {
 					continue;
 				}
@@ -1066,13 +1086,13 @@ fn file_stem(path: &str) -> &str {
 }
 
 /// Resolves import strings to repository files, once per (source file,
-/// import string) for the whole build: the import-edge pass, the call pass and
+/// script language, import string) for the whole build: the import-edge pass, the call pass and
 /// the binding pass all ask for the same imports, and a resolver can cost a
 /// directory scan.
 pub(crate) struct ImportResolver<'a> {
 	registry: Arc<FileRegistry>,
 	lookup: LanguageLookup<'a>,
-	cache: HashMap<(String, String), Arc<Vec<String>>>,
+	cache: HashMap<(&'static str, String, String), Arc<Vec<String>>>,
 }
 
 impl<'a> ImportResolver<'a> {
@@ -1127,8 +1147,8 @@ impl<'a> ImportResolver<'a> {
 	/// The repository files `import` names from `source_file`: one for most
 	/// languages, a whole package for imports that name one,
 	/// none for an external module or a language without an implementation.
-	pub(crate) fn resolve(&mut self, language_name: &str, source_file: &str, import: &str) -> Arc<Vec<String>> {
-		let key = (source_file.to_string(), import.to_string());
+	pub(crate) fn resolve(&mut self, language_name: &'static str, source_file: &str, import: &str) -> Arc<Vec<String>> {
+		let key = (language_name, source_file.to_string(), import.to_string());
 		if let Some(resolved) = self.cache.get(&key) {
 			return resolved.clone();
 		}
@@ -1143,26 +1163,30 @@ impl<'a> ImportResolver<'a> {
 
 	/// [`Self::resolve`] for an import of `file`, memoized on the file: later
 	/// builds over the same registry do not resolve it again.
-	pub(crate) fn resolve_for(&mut self, file: &SymbolFileData, import: &str) -> Arc<Vec<String>> {
+	pub(crate) fn resolve_for(
+		&mut self,
+		file: &SymbolFileData,
+		language: &'static str,
+		import: &str,
+	) -> Arc<Vec<String>> {
 		let registry_id = self.registry.id();
-		if let Some(resolved) = file.memo.get(registry_id, import) {
+		if let Some(resolved) = file.memo.get(registry_id, language, import) {
 			return resolved;
 		}
-		let resolved = self.resolve(&file.language, &file.path, import);
-		file.memo.insert(registry_id, import, resolved.clone());
+		let resolved = self.resolve(language, &file.path, import);
+		file.memo.insert(registry_id, language, import, resolved.clone());
 		resolved
 	}
 
 	/// Whether `import` of `file` is only a candidate that is dropped when it
 	/// names no file.
-	pub(crate) fn is_optional(&self, file: &SymbolFileData, import: &str) -> bool {
-		(self.lookup)(&file.language).is_some_and(|language| language.import_is_optional(import))
+	pub(crate) fn is_optional(&self, language: &str, import: &str) -> bool {
+		(self.lookup)(language).is_some_and(|language| language.import_is_optional(import))
 	}
 
 	/// Whether `import` of `file` resolves by a guess rather than a stated path.
-	pub(crate) fn is_guess(&self, file: &SymbolFileData, import: &str) -> bool {
-		(self.lookup)(&file.language)
-			.is_some_and(|language| language.import_is_guess(import, &file.path, &self.registry))
+	pub(crate) fn is_guess(&self, file: &SymbolFileData, language: &str, import: &str) -> bool {
+		(self.lookup)(language).is_some_and(|language| language.import_is_guess(import, &file.path, &self.registry))
 	}
 }
 
@@ -1207,7 +1231,7 @@ impl RelationFilter {
 			|| self.in_body(&file.path, line)
 			// A call through an import alias spells the alias, and a default
 			// import names nothing: both can reach a definition of a wanted name.
-			|| file.import_bindings.iter().any(|binding| {
+			|| file.import_bindings.iter().any(|(_, binding)| {
 				binding.local_name == callee.name
 					&& binding.imported_name.as_ref().is_none_or(|imported| self.names.contains(imported))
 			})
@@ -1245,14 +1269,14 @@ pub(crate) fn discover_symbol_relationships(
 				return None;
 			}
 			let mut resolved_imports: Vec<(String, String)> = Vec::new();
-			for import in &source_file.imports {
-				for path in resolver.resolve_for(source_file, import).iter() {
+			for (lang, import) in &source_file.imports {
+				for path in resolver.resolve_for(source_file, lang, import).iter() {
 					resolved_imports.push((import.clone(), path.clone()));
 				}
 			}
 			let mut resolved_bindings: Vec<(ImportBinding, String)> = Vec::new();
-			for binding in source_file.import_bindings.iter().chain(&source_file.inline_imports) {
-				for path in resolver.resolve_for(source_file, &binding.import_path).iter() {
+			for (lang, binding) in source_file.import_bindings.iter().chain(&source_file.inline_imports) {
+				for path in resolver.resolve_for(source_file, lang, &binding.import_path).iter() {
 					resolved_bindings.push((binding.clone(), path.clone()));
 				}
 			}
