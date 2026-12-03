@@ -7108,6 +7108,28 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn symbol_root_lookup_refreshes_indexed_files_and_markdown_together() {
+		let root = tempfile::tempdir().unwrap();
+		let work = fs::canonicalize(root.path()).await.unwrap();
+		fs::write(work.join("b.rs"), "fn Target() {}").await.unwrap();
+		fs::write(work.join("c.md"), "# Target").await.unwrap();
+		let mut call = symbol_in(&root, json!({"name":"Target", "flags":"l"}));
+		call.workdir = work.clone();
+		assert_eq!(execute_symbol(&call).await.unwrap(), "b.rs\nc.md");
+		fs::write(work.join("b.rs"), "fn Former() {}").await.unwrap();
+		fs::rename(work.join("c.md"), work.join("a.md")).await.unwrap();
+		fs::write(work.join("new.rs"), "fn Target() {}").await.unwrap();
+		assert_eq!(execute_symbol(&call).await.unwrap(), "a.md\nnew.rs");
+		call.parameters["relation"] = json!("references");
+		assert_eq!(execute_symbol(&call).await.unwrap(), "a.md\nnew.rs");
+		call.parameters["pattern"] = json!("*.absent");
+		assert_eq!(
+			execute_symbol(&call).await.unwrap(),
+			"No files matched pattern \"*.absent\"."
+		);
+	}
+
+	#[tokio::test]
 	async fn symbol_directory_is_not_narrowed_where_the_index_and_the_walker_differ() {
 		let outer = tempfile::tempdir().unwrap();
 		let work = outer.path().join("work");

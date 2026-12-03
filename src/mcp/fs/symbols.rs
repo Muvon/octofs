@@ -274,53 +274,63 @@ async fn symbol_file(
 	})
 }
 
-/// Workdir-relative files that can hold the exact name `symbol`, from the
-/// code index, so the directory walk parses those only. `None` when the
-/// index cannot narrow the lookup: a wildcard, hidden files wanted, a name
-/// with no identifier text, a workdir that does not fit the index, or a
-/// directory the index does not list the way the walker does (outside the
-/// workdir once symlinks and `..` are resolved, hidden, or ignored so that
-/// the index holds nothing of it).
+enum DirectoryCandidates {
+	/// Complete workdir-relative list in the same order as the directory walk.
+	Files(Vec<String>),
+	/// The requested walk differs from the refresh. Narrow indexed languages
+	/// by spelling when possible, but still visit files outside the index.
+	Walk(Option<HashSet<String>>),
+}
+
 async fn indexed_candidates(
 	workdir: &Path,
 	directory: &Path,
 	matcher: &NameMatcher,
 	symbol: &str,
 	include_hidden: bool,
-) -> Result<Option<HashSet<String>>> {
+	unfiltered_walk: bool,
+) -> Result<DirectoryCandidates> {
 	if matcher.is_wildcard() || include_hidden || identifier_runs(symbol).is_empty() {
-		return Ok(None);
+		return Ok(DirectoryCandidates::Walk(None));
 	}
 	let root = tokio::fs::canonicalize(workdir)
 		.await
 		.map_err(|e| anyhow!("Cannot resolve the workdir {}: {e}", workdir.display()))?;
 	let Ok(canonical_directory) = tokio::fs::canonicalize(directory).await else {
-		return Ok(None);
+		return Ok(DirectoryCandidates::Walk(None));
 	};
 	let Ok(relative) = canonical_directory.strip_prefix(&root) else {
-		return Ok(None);
+		return Ok(DirectoryCandidates::Walk(None));
 	};
 	if relative
 		.components()
 		.any(|part| part.as_os_str().to_string_lossy().starts_with('.'))
 	{
-		return Ok(None);
+		return Ok(DirectoryCandidates::Walk(None));
 	}
 	let relative = relative.to_string_lossy().replace('\\', "/");
 	let index = CodeIndexes::global().index(&root);
-	let found = async {
-		index.refresh().await?;
-		if !index.has_files_under(&relative) {
-			return Ok(None);
+	let found: Result<_> = async {
+		// A scoped, aliased or filtered walk can enumerate different paths.
+		let same_walk = unfiltered_walk && directory == workdir && directory == root;
+		let unindexed = index.refresh_with_unindexed(same_walk).await?;
+		if unindexed.is_none() && !index.has_files_under(&relative) {
+			return Ok(DirectoryCandidates::Walk(None));
 		}
-		index.files_spelling_verified(&[symbol]).await.map(Some)
+		let ids = index.files_spelling_verified(&[symbol]).await?;
+		let paths = ids.into_iter().filter_map(|id| index.path_of(id));
+		Ok(if let Some(mut files) = unindexed {
+			files.extend(paths);
+			files.sort_unstable();
+			DirectoryCandidates::Files(files)
+		} else {
+			DirectoryCandidates::Walk(Some(paths.collect()))
+		})
 	}
 	.await;
 	match found {
-		Ok(Some(ids)) => Ok(Some(ids.iter().filter_map(|id| index.path_of(*id)).collect())),
-		Ok(None) => Ok(None),
-		Err(error) if error.is::<IndexUnavailable>() => Ok(None),
-		Err(error) => Err(error),
+		Err(error) if error.is::<IndexUnavailable>() => Ok(DirectoryCandidates::Walk(None)),
+		result => result,
 	}
 }
 
@@ -362,20 +372,31 @@ async fn symbol_directory(
 	let working_dir = call.workdir.clone();
 	let label = path.to_string();
 	let matcher = matcher.clone();
-	let candidates = indexed_candidates(&call.workdir, &abs_dir, &matcher, symbol, include_hidden).await?;
+	let candidates = indexed_candidates(
+		&call.workdir,
+		&abs_dir,
+		&matcher,
+		symbol,
+		include_hidden,
+		pattern.is_none() && max_depth.is_none(),
+	)
+	.await?;
 	let symbol = symbol.to_string();
 	// The walk, read, parse and render are all CPU/IO-bound blocking work —
 	// one spawn_blocking, files in parallel like the tree content search.
 	let output = tokio::task::spawn_blocking(move || -> Result<String, String> {
-		let files = match supported_files_under(
-			&abs_dir_str,
-			&working_dir,
-			pattern.as_deref(),
-			max_depth,
-			include_hidden,
-		)? {
-			Some(files) => files,
-			None => return Ok(format!("No files matched pattern \"{}\".", pattern.unwrap_or_default())),
+		let (files, candidates) = match candidates {
+			DirectoryCandidates::Files(files) => (files, None),
+			DirectoryCandidates::Walk(candidates) => match supported_files_under(
+				&abs_dir_str,
+				&working_dir,
+				pattern.as_deref(),
+				max_depth,
+				include_hidden,
+			)? {
+				Some(files) => (files, candidates),
+				None => return Ok(format!("No files matched pattern \"{}\".", pattern.unwrap_or_default())),
+			},
 		};
 
 		let mut blocks: Vec<(usize, String)> = files

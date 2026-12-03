@@ -308,14 +308,21 @@ pub(super) struct SupportedFiles {
 }
 
 /// Supported graph files under `root`, gitignore-aware.
-pub(super) fn walk_supported(root: &Path) -> Result<SupportedFiles> {
+pub(super) fn walk_supported(root: &Path, mut unindexed: Option<&mut Vec<String>>) -> Result<SupportedFiles> {
 	let (paths, module_roots) =
 		supported_files_and_module_roots(&root.to_string_lossy(), root).map_err(|e| anyhow!("{e}"))?;
 	let files = paths
 		.into_iter()
 		.filter_map(|path| {
-			let language = language_for_extension(&path_extension(&path)).filter(|l| graph_languages().contains(l))?;
-			Some((path, language))
+			match language_for_extension(&path_extension(&path)).filter(|l| graph_languages().contains(l)) {
+				Some(language) => Some((path, language)),
+				None => {
+					if let Some(files) = unindexed.as_mut() {
+						files.push(path);
+					}
+					None
+				}
+			}
 		})
 		.collect();
 	Ok(SupportedFiles { files, module_roots })

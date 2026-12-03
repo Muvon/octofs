@@ -92,7 +92,7 @@ fn render(
 /// The graph of every supported file of `root`: the oracle a scoped answer
 /// is compared with. Only tests build it.
 fn whole_repository(root: &Path) -> GraphSnapshot {
-	let files: Vec<SourceFile> = walk_supported(root)
+	let files: Vec<SourceFile> = walk_supported(root, None)
 		.unwrap()
 		.files
 		.into_iter()

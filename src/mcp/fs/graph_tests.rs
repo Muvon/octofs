@@ -60,13 +60,15 @@ fn walk_skips_unsupported_gitignored_and_non_graph_languages() {
 	std::fs::write(root.path().join(".gitignore"), "ignored.rs\n").unwrap();
 	std::fs::write(root.path().join("ignored.rs"), "fn x() {}\n").unwrap();
 
-	let walked: Vec<String> = walk_supported(root.path())
+	let mut unindexed = Vec::new();
+	let walked: Vec<String> = walk_supported(root.path(), Some(&mut unindexed))
 		.unwrap()
 		.files
 		.into_iter()
 		.map(|(path, _)| path)
 		.collect();
 	assert_eq!(walked, vec!["a.rs".to_string()]);
+	assert_eq!(unindexed, ["README.md", "data.json"]);
 }
 
 #[test]

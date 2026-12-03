@@ -781,29 +781,41 @@ impl CodeIndex {
 
 	/// Re-walk and re-stat the workdir. Concurrent callers share one run.
 	pub(super) async fn refresh(self: &Arc<Self>) -> Result<()> {
+		self.refresh_with_unindexed(false).await.map(|_| ())
+	}
+
+	/// A text lookup covering the same tree can consume its non-graph paths
+	/// from this walk. Keep them only for that request; a caller sharing
+	/// another refresh gets no list and uses its ordinary directory walk.
+	pub(super) async fn refresh_with_unindexed(self: &Arc<Self>, collect: bool) -> Result<Option<Vec<String>>> {
 		let arrived_after = self.refresh_started.load(Ordering::Acquire);
 		let _single_flight = self.refresh_gate.lock().await;
 		// A refresh that began after this call arrived has walked the files as
 		// they are now; one that was already running when it arrived may have
 		// missed an edit made just before the call.
 		if self.refresh_started.load(Ordering::Acquire) != arrived_after {
-			return Ok(());
+			return Ok(None);
 		}
 		self.refresh_started.fetch_add(1, Ordering::AcqRel);
 		let this = self.clone();
-		blocking(move || this.refresh_blocking()).await?;
+		let unindexed = blocking(move || {
+			let mut unindexed = collect.then(Vec::new);
+			this.refresh_blocking(unindexed.as_mut())?;
+			Ok(unindexed)
+		})
+		.await?;
 		self.work.count_refresh();
-		Ok(())
+		Ok(unindexed)
 	}
 
-	fn refresh_blocking(&self) -> Result<()> {
+	fn refresh_blocking(&self, unindexed: Option<&mut Vec<String>>) -> Result<()> {
 		if !self.is_usable() {
 			return Err(IndexUnavailable.into());
 		}
 		let SupportedFiles {
 			files: found,
 			mut module_roots,
-		} = walk_supported(&self.root)?;
+		} = walk_supported(&self.root, unindexed)?;
 		module_roots.sort_unstable();
 		let walked: Vec<(String, &'static str, Stamp)> = found
 			.into_par_iter()

@@ -206,3 +206,24 @@ fn directory_join_reports_empty_and_compact_results() {
 	);
 	assert_eq!(joined, "a.rs\t1\nb.rs\t2");
 }
+
+#[tokio::test]
+async fn unfiltered_exact_root_lookup_gets_complete_paths_without_a_second_walk() {
+	let dir = tempfile::tempdir().unwrap();
+	let root = tokio::fs::canonicalize(dir.path()).await.unwrap();
+	for (path, text) in [
+		("first.md", "# Needle"),
+		("last.rs", "struct Needle;"),
+		("miss.rs", "fn miss() {}"),
+	] {
+		tokio::fs::write(root.join(path), text).await.unwrap();
+	}
+	let matcher = NameMatcher::new("Needle").unwrap();
+	let candidates = |unfiltered| indexed_candidates(&root, &root, &matcher, "Needle", false, unfiltered);
+	assert!(
+		matches!(candidates(true).await.unwrap(), DirectoryCandidates::Files(files) if files == ["first.md", "last.rs"])
+	);
+	assert!(
+		matches!(candidates(false).await.unwrap(), DirectoryCandidates::Walk(Some(files)) if files == HashSet::from(["last.rs".to_string()]))
+	);
+}
