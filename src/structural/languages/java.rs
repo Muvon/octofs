@@ -60,6 +60,8 @@ impl Language for Java {
 			"interface_declaration",
 			"enum_declaration",
 			"record_declaration",
+			"annotation_type_declaration",
+			"enum_constant",
 			"method_declaration",
 			"constructor_declaration",
 		]

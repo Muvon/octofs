@@ -295,9 +295,17 @@ fn render_item_lines(contents: &str, items: &[OutlineItem], budget: usize) -> (S
 	let lines: Vec<&str> = contents.lines().collect();
 	let mut used = 0usize;
 	let mut kept: Vec<String> = Vec::new();
+	let mut covered_items = 0;
+	let mut next_line = 1;
 	for item in items {
 		let mut block = Vec::with_capacity(item.sig_lines);
-		for n in item.start_line..item.start_line + item.sig_lines {
+		// A compact enum (or class) can put many declarations on one source line.
+		let end = item.start_line + item.sig_lines;
+		if end <= next_line {
+			covered_items += 1;
+			continue;
+		}
+		for n in item.start_line.max(next_line)..end {
 			// A broken parse can name a line past the file's end; render what
 			// exists rather than failing.
 			if let Some(line) = lines.get(n - 1) {
@@ -313,8 +321,10 @@ fn render_item_lines(contents: &str, items: &[OutlineItem], budget: usize) -> (S
 		}
 		used += 1 + block.len();
 		kept.push(block);
+		next_line = end.min(lines.len() + 1);
+		covered_items += 1;
 	}
-	let omitted = items.len() - kept.len();
+	let omitted = items.len() - covered_items;
 	(kept.join("\n"), omitted)
 }
 

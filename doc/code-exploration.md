@@ -190,7 +190,7 @@ a `depth`. Combinations that make no sense (`to` without `relation: "path"`,
 
 | `relation` | Returns | Parameters |
 |---|---|---|
-| `definition` (default) | Source of the symbol, by name | `name` (`*` wildcards, `Owner::name`), `path`, `pattern`, `max_depth`, `include_hidden`, `flags` |
+| `definition` (default) | Source of the symbol, by name | `name` (`*` wildcards), `path`, `pattern`, `max_depth`, `include_hidden`, `flags` |
 | `references` | Every use of the name, grouped by enclosing symbol | as `definition`, plus `context` |
 | `callers` / `callees` | Calls into / out of the symbol | `name`, `path`, `depth` |
 | `supertypes` / `subtypes` | Extends and implements, outgoing / incoming | `name`, `path`, `depth` |
@@ -256,11 +256,24 @@ For a file where `flush` is a method of `impl Store`:
 8:hh 	}
 ```
 
+Rust outlines include named fields, enum variants, aliases, associated types,
+statics, unions, and bodyless functions. Required trait methods and foreign
+functions are also call-graph targets. Parameter and local pattern bindings,
+type and const parameters, and explicit import aliases are searchable definitions,
+not outline entries. Pattern names are matched syntactically: a bare identifier in
+a pattern can also denote a constant, which requires name resolution to distinguish.
+
+Python assignment targets and explicit import aliases count as definitions; assigning
+to an attribute or subscript does not define its receiver or key. JavaScript and
+TypeScript parameters count, including names introduced by destructuring. A
+TypeScript overload signature and its implementation are separate definition hits.
+
 ### References
 
 Local or over `ssh://`. Every use of the name, grouped under the symbol that
 contains it; a definition site is tagged `[def]`. `context` adds lines around
-each use.
+each use. Matching is by spelling, not resolved identity: two functions with a
+parameter named `probe` both appear in a search for `probe`.
 
 ```json
 {"name": "flush", "path": "src/store.rs", "relation": "references"}

@@ -41,6 +41,24 @@ fn single_file_outline_renders_view_line_ids_verbatim() {
 }
 
 #[test]
+fn rust_audit_compact_outline_does_not_repeat_or_charge_for_the_same_line() {
+	let src = "enum E { A, B, C }\nfn tail() {}";
+	let body = format!(
+		"{} enum E {{ A, B, C }}\n{} fn tail() {{}}",
+		line_id(1, "enum E { A, B, C }"),
+		line_id(2, "fn tail() {}")
+	);
+	let expected = format!("a.rs\t2\n{body}");
+	assert_eq!(render(src, "a.rs", usize::MAX), expected);
+	let truncated = render(
+		src,
+		"a.rs",
+		TRUNCATION_NOTICE_RESERVE + expected.find("2:").unwrap() + 1,
+	);
+	assert!(truncated.contains("1 items omitted"), "{truncated}");
+}
+
+#[test]
 fn multi_line_signatures_render_their_capped_lines() {
 	let src = "fn long<T>(\n\tx: T,\n) where\n\tT: Clone,\n{\n\ttodo!()\n}\n";
 	let out = render(src, "a.rs", usize::MAX);

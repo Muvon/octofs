@@ -89,7 +89,9 @@ fn functions_structs_enums_traits_and_consts_are_items() {
 		vec![
 			("constant", "N"),
 			("struct", "Point"),
+			("field", "x"),
 			("enum", "Kind"),
+			("variant", "A"),
 			("trait", "Show"),
 			("function", "show"),
 			("function", "main"),
@@ -884,4 +886,29 @@ fn a_name_a_file_declares_and_re_exports_reaches_the_definition_three_hops_away(
 	)
 	.is_some());
 	assert!(edge(&graph, "src/app.rs::run", "src/blocking.rs::go", RelationType::Calls).is_some());
+}
+
+#[test]
+fn rust_audit_outline_has_named_items_but_not_local_bindings() {
+	let src = "trait Api {\n type Output;\n fn read(&self);\n}\nunsafe extern \"C\" {\n fn raw();\n}\nstatic FLAG: u8 = 0;\ntype Alias = u32;\nunion Bits {\n bits: u32,\n}\nenum Kind {\n Ready,\n}\nfn run<T>(arg: T){ let local = arg; }";
+	let items = outline("a.rs", src).unwrap();
+	assert_eq!(
+		items
+			.iter()
+			.map(|i| (i.start_line, i.kind.as_str(), i.name.as_str()))
+			.collect::<Vec<_>>(),
+		[
+			(1, "trait", "Api"),
+			(2, "type", "Output"),
+			(3, "function", "read"),
+			(6, "function", "raw"),
+			(8, "static", "FLAG"),
+			(9, "type", "Alias"),
+			(10, "union", "Bits"),
+			(11, "field", "bits"),
+			(13, "enum", "Kind"),
+			(14, "variant", "Ready"),
+			(16, "function", "run"),
+		]
+	);
 }

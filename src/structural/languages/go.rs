@@ -59,18 +59,19 @@ impl Language for Go {
 			"function_declaration",
 			"method_declaration",
 			"type_spec",
+			"type_alias",
 			"const_spec",
 			"var_spec",
 		]
 	}
 
-	fn visit_binding_nodes(&self, node: Node, contents: &str, visit: &mut dyn FnMut(Node)) -> bool {
+	fn visit_binding_nodes(&self, node: Node, contents: &str, visit: &mut dyn FnMut(Node, Node)) -> bool {
 		if !matches!(node.kind(), "var_spec" | "const_spec") {
 			return false;
 		}
 		for name in node.children_by_field_name("name", &mut node.walk()) {
 			if name.is_named() && name.utf8_text(contents.as_bytes()) != Ok("_") {
-				visit(name);
+				visit(name, node);
 			}
 		}
 		true

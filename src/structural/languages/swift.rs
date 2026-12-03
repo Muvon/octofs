@@ -57,7 +57,13 @@ impl Language for Swift {
 	}
 
 	fn definition_kinds(&self) -> &'static [&'static str] {
-		&["function_declaration", "class_declaration", "protocol_declaration"]
+		&[
+			"function_declaration",
+			"class_declaration",
+			"protocol_declaration",
+			"typealias_declaration",
+			"protocol_function_declaration",
+		]
 	}
 
 	fn get_ts_language(&self) -> tree_sitter::Language {

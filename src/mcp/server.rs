@@ -663,7 +663,7 @@ impl OctofsServer {
 		),
 		description = "Look up a symbol by `name` (not `pattern`, which filters filenames). Imports take `path` instead; \
 			a path query takes `name` and `to`. `relation` picks what comes back. \
-			`definition` (default) returns the symbol's source and `references` every use of it, by name \
+			`definition` (default) returns the symbol's source and `references` matches by spelling (including unrelated bindings) \
 			in a file or under a directory, as `N:hh content` lines whose ids feed `batch_edit`. The \
 			graph relations list one hop per line as `path:line  kind  Owner::name`, grouped by `depth \
 			N:`: `callers` and `callees` follow calls, `supertypes` and `subtypes` follow \

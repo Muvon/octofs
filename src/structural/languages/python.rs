@@ -48,7 +48,40 @@ impl Language for Python {
 	}
 
 	fn definition_kinds(&self) -> &'static [&'static str] {
-		&["function_definition", "class_definition"]
+		&[
+			"function_definition",
+			"class_definition",
+			"assignment",
+			"aliased_import",
+		]
+	}
+
+	fn visit_binding_nodes(&self, node: Node, _contents: &str, visit: &mut dyn FnMut(Node, Node)) -> bool {
+		let target = match node.kind() {
+			"assignment" => node.child_by_field_name("left"),
+			"aliased_import" => node.child_by_field_name("alias"),
+			_ => return false,
+		};
+		if let Some(target) = target {
+			if target.kind() == "identifier" {
+				visit(target, node);
+			} else {
+				// Unpacking binds names; attribute and subscript assignments mutate objects.
+				let mut stack = vec![target];
+				while let Some(part) = stack.pop() {
+					match part.kind() {
+						"identifier" => visit(part, node),
+						"pattern_list" | "list_pattern" | "tuple_pattern" | "list_splat_pattern" => {
+							let start = stack.len();
+							stack.extend(part.named_children(&mut part.walk()));
+							stack[start..].reverse();
+						}
+						_ => {}
+					}
+				}
+			}
+		}
+		true
 	}
 
 	fn get_ts_language(&self) -> tree_sitter::Language {

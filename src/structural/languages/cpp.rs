@@ -79,11 +79,11 @@ impl Language for Cpp {
 		]
 	}
 
-	fn visit_binding_nodes(&self, node: Node, _contents: &str, visit: &mut dyn FnMut(Node)) -> bool {
+	fn visit_binding_nodes(&self, node: Node, _contents: &str, visit: &mut dyn FnMut(Node, Node)) -> bool {
 		match node.kind() {
 			"function_definition" => {
 				if let Some(name) = node.child_by_field_name("declarator").and_then(declarator_name_node) {
-					visit(name);
+					visit(name, node);
 					return true;
 				}
 				false
@@ -91,7 +91,7 @@ impl Language for Cpp {
 			"type_definition" => {
 				for declarator in node.children_by_field_name("declarator", &mut node.walk()) {
 					if let Some(name) = declarator_name_node(declarator) {
-						visit(name);
+						visit(name, node);
 					}
 				}
 				true

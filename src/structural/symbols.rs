@@ -123,10 +123,18 @@ fn symbol_hits_by_language(
 
 /// Some outline names are synthesized (e.g. Rust's `Trait for Type`) and
 /// have no single defining token. Never mark an unrelated child in their place.
-fn visit_definition_names(lang: &dyn Language, node: Node, contents: &str, visit: &mut dyn FnMut(&str, Option<Node>)) {
-	if lang.visit_binding_nodes(node, contents, &mut |site| {
-		if let Ok(name) = site.utf8_text(contents.as_bytes()) {
-			visit(name, Some(site));
+fn visit_definition_names(
+	lang: &dyn Language,
+	node: Node,
+	contents: &str,
+	visit: &mut dyn FnMut(&str, Option<Node>, Node),
+) {
+	if lang.visit_binding_nodes(node, contents, &mut |site, span| {
+		if let Some(name) = lang
+			.extra_reference_name(site, contents)
+			.or_else(|| site.utf8_text(contents.as_bytes()).ok())
+		{
+			visit(name, Some(site), span);
 		}
 	}) {
 		return;
@@ -135,7 +143,7 @@ fn visit_definition_names(lang: &dyn Language, node: Node, contents: &str, visit
 		let site = node
 			.child_by_field_name("name")
 			.filter(|site| site.utf8_text(contents.as_bytes()).ok() == Some(name.as_str()));
-		visit(&name, site);
+		visit(&name, site, node);
 	}
 }
 
@@ -154,7 +162,7 @@ fn tree_hits(
 	let mut pending_sites = HashSet::new();
 	for node in descendants(tree.root_node()) {
 		if def_kinds.contains(&node.kind()) {
-			visit_definition_names(lang, node, contents, &mut |name, site| {
+			visit_definition_names(lang, node, contents, &mut |name, site, span| {
 				if !matcher.matches(name) {
 					return;
 				}
@@ -163,10 +171,10 @@ fn tree_hits(
 						pending_sites.insert(site.id());
 					}
 				} else {
-					let start = node.start_position();
+					let start = span.start_position();
 					hits.push(SymbolHit {
 						line: start.row + 1,
-						line_count: node.end_position().row - start.row + 1,
+						line_count: span.end_position().row - start.row + 1,
 						column: start.column,
 						is_definition: true,
 						breadcrumb: breadcrumb_for(lang, node, contents, containers),

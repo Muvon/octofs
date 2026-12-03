@@ -6931,6 +6931,45 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn symbol_navigation_forms_match_in_workdir_and_single_file() {
+		let root = tempfile::tempdir().unwrap();
+		let cases = [
+			("a.ex", "defmodule Probe do\nend\nProbe.run()", 1, 2),
+			("b.py", "from math import sqrt as Probe\nProbe(4)", 1, 2),
+			(
+				"c.ts",
+				"function Probe(): number;\nfunction Probe() { return 1; }\nProbe();",
+				2,
+				3,
+			),
+			(
+				"d.js",
+				"function a(Probe) { return Probe; }\nfunction b(Probe) { return Probe; }",
+				2,
+				4,
+			),
+			("e.lua", "function M:Probe() end\nM:Probe()", 1, 2),
+			("f.go", "package p\ntype Probe = int\nvar x Probe", 1, 2),
+		];
+		for (path, src, _, _) in cases {
+			fs::write(root.path().join(path), src).await.unwrap();
+		}
+		for relation in ["definition", "references"] {
+			let mut call = McpToolCall::test_call("symbol", json!({"name":"Probe","relation":relation,"flags":"c"}));
+			call.workdir = root.path().to_owned();
+			let expected: Vec<_> = cases
+				.iter()
+				.map(|(path, _, defs, refs)| format!("{path}\t{}", if relation == "definition" { defs } else { refs }))
+				.collect();
+			assert_eq!(execute_symbol(&call).await.unwrap(), expected.join("\n"));
+			for ((path, _, _, _), row) in cases.iter().zip(expected) {
+				call.parameters["path"] = json!(path);
+				assert_eq!(execute_symbol(&call).await.unwrap(), row);
+			}
+		}
+	}
+
+	#[tokio::test]
 	async fn symbol_count_and_files_only_flags() {
 		let src = "fn a() {}\nfn b() {}\n";
 		let file = create_test_rs_file(src).await;
@@ -7331,6 +7370,32 @@ mod tests {
 		let mut call = McpToolCall::test_call("symbol", params);
 		call.workdir = root.path().to_path_buf();
 		call
+	}
+
+	#[tokio::test]
+	async fn rust_audit_bodyless_declarations_are_callable_and_keep_the_trait_owner() {
+		let src = "trait Api {\n fn read(&self);\n}\nunsafe extern \"C\" {\n fn raw();\n}\nfn run(api: &dyn Api){ api.read(); unsafe { raw(); } }";
+		let root = graph_project(&[("src/lib.rs", src)]).await;
+		for (name, qualified, line) in [("read", "Api::read", 2), ("raw", "raw", 5)] {
+			let definition = execute_symbol(&symbol_in(&root, json!({"name":name,"flags":"c"})))
+				.await
+				.unwrap();
+			assert_eq!(definition, "src/lib.rs\t1");
+			let callers = execute_symbol(&symbol_in(&root, json!({"relation":"callers","name":qualified})))
+				.await
+				.unwrap();
+			assert!(
+				callers.contains("src/lib.rs:7  function  run"),
+				"{qualified}: {callers}"
+			);
+			let callees = execute_symbol(&symbol_in(&root, json!({"relation":"callees","name":"run"})))
+				.await
+				.unwrap();
+			assert!(
+				callees.contains(&format!("src/lib.rs:{line}  function  {qualified}")),
+				"{callees}"
+			);
+		}
 	}
 
 	const GRAPH_MAIN: &str = "mod util;\nuse crate::util::helper;\n\nfn main() {\n\thelper();\n}\n";

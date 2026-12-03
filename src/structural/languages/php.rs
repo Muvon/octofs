@@ -67,6 +67,7 @@ impl Language for Php {
 			"class_declaration",
 			"interface_declaration",
 			"trait_declaration",
+			"enum_declaration",
 		]
 	}
 

@@ -79,8 +79,11 @@ fn rust_definitions_by_exact_name_and_wildcard() {
 	assert_eq!(hit.breadcrumb.as_deref(), Some("impl Store"));
 
 	let hits = find_definitions("a.rs", RUST_SOURCE, &NameMatcher::new("*").unwrap()).unwrap();
-	// struct Store, impl Store, flush, drain, main.
-	assert_eq!(hits.len(), 5);
+	// Include the named field and the local binding, but no uses.
+	assert_eq!(
+		hits.iter().map(|h| h.line).collect::<Vec<_>>(),
+		[3, 4, 7, 8, 13, 18, 19]
+	);
 }
 
 #[test]
@@ -589,4 +592,214 @@ echo "x" 'x'
 		hits.iter().map(|h| (h.line, h.is_definition)).collect::<Vec<_>>(),
 		[(1, true), (2, false), (3, false)]
 	);
+}
+
+#[test]
+fn navigation_forms_types_and_members() {
+	for (label, src, name, def, usage) in [
+		(
+			"p.php",
+			"<?php\nenum Probe { case Ready; }\n$x = Probe::Ready;",
+			"Probe",
+			2,
+			3,
+		),
+		("p.java", "@interface Probe {}\n@Probe class C {}", "Probe", 1, 2),
+		(
+			"p.java",
+			"enum State { Probe }\nclass C { State s = State.Probe; }",
+			"Probe",
+			1,
+			2,
+		),
+		("p.swift", "typealias Probe = Int\nlet x: Probe = 1", "Probe", 1, 2),
+		(
+			"p.swift",
+			"protocol S {\n func probe() -> Int\n}\nfunc run(_ s: any S) { _ = s.probe() }",
+			"probe",
+			2,
+			4,
+		),
+		(
+			"p.rs",
+			"trait S {\n fn probe(&self);\n}\nfn run(s: &dyn S) { s.probe(); }",
+			"probe",
+			2,
+			4,
+		),
+		(
+			"p.rs",
+			"enum E { Probe(u8) }\nfn run() { let _ = E::Probe(1); }",
+			"Probe",
+			1,
+			2,
+		),
+		("p.go", "package p\ntype (\n Probe = int\n)\nvar x Probe", "Probe", 3, 5),
+	] {
+		check_symbol_pair(label, src, name, def, usage);
+	}
+}
+
+#[test]
+fn navigation_forms_lua_method_site_is_the_member_not_the_table() {
+	for sep in [".", ":"] {
+		let src = format!("function M.T{sep}probe() end\nM.T{sep}probe()");
+		check_symbol_pair("p.lua", &src, "probe", 1, 2);
+		for receiver in ["M", "T"] {
+			assert!(find_references("p.lua", &src, &NameMatcher::new(receiver).unwrap())
+				.unwrap()
+				.iter()
+				.all(|h| !h.is_definition));
+		}
+	}
+}
+
+#[test]
+fn navigation_forms_elixir_module_aliases() {
+	for (decl, call, name) in [
+		("Probe", "Probe", "Probe"),
+		("MyApp.Probe", "MyApp.Probe", "MyApp.Probe"),
+		("Elixir.MyApp.Probe", "MyApp.Probe", "MyApp.Probe"),
+	] {
+		let src = format!("defmodule {decl} do\n def run(), do: :ok\nend\n{call}.run()\n# {name}\n");
+		check_symbol_pair("p.ex", &src, name, 1, 4);
+	}
+}
+
+#[test]
+fn navigation_forms_python_assignments_and_explicit_import_aliases() {
+	for (src, name) in [
+		("Probe: int = source\nprint(Probe)", "Probe"),
+		("a, [probe, *rest] = source\nprint(probe)", "probe"),
+		("a = probe = source\nprint(probe)", "probe"),
+		("import pkg.mod as probe\nprobe.run()", "probe"),
+		("from math import sqrt as probe\nprobe(4)", "probe"),
+	] {
+		check_symbol_pair("p.py", src, name, 1, 2);
+	}
+	let src = "obj.probe = source\nitems[index] = value\nfrom mod import orig as local";
+	for name in ["obj", "probe", "source", "items", "index", "value", "mod", "orig"] {
+		assert!(
+			find_definitions("p.py", src, &NameMatcher::new(name).unwrap())
+				.unwrap()
+				.is_empty(),
+			"{name}"
+		);
+	}
+}
+
+#[test]
+fn navigation_forms_js_parameters_bind_names_not_defaults_keys_or_types() {
+	for label in ["p.js", "p.ts", "p.tsx"] {
+		for src in [
+			"function run(probe) {\n return probe; }",
+			"const run = probe =>\n probe;",
+			"function run({key: [probe = fallback]}, ...rest) {\n return probe; }",
+		] {
+			check_symbol_pair(label, src, "probe", 1, 2);
+		}
+		check_symbol_pair(label, "function run(\n  probe\n) {\n return probe; }", "probe", 2, 4);
+		let src = "function a(probe) { return probe; }\nfunction b(probe) { return probe; }";
+		let hits = find_references(label, src, &NameMatcher::new("probe").unwrap()).unwrap();
+		assert_eq!(
+			hits.iter().map(|h| h.is_definition).collect::<Vec<_>>(),
+			[true, false, true, false]
+		);
+	}
+	let src = "function run({key: probe = fallback}: Shape, optional?: Type) { return probe; }";
+	for name in ["key", "fallback", "Shape", "Type"] {
+		assert!(
+			find_definitions("p.ts", src, &NameMatcher::new(name).unwrap())
+				.unwrap()
+				.is_empty(),
+			"{name}"
+		);
+	}
+	assert_eq!(
+		find_definitions("p.ts", src, &NameMatcher::new("optional").unwrap())
+			.unwrap()
+			.len(),
+		1
+	);
+}
+
+#[test]
+fn navigation_forms_typescript_overloads_include_signatures_and_implementation() {
+	for label in ["p.ts", "p.tsx"] {
+		for src in [
+			"interface S { probe(): number }\nfunction run(s: S) { return s.probe(); }",
+			"abstract class S { abstract probe(): number }\nfunction run(s: S) { return s.probe(); }",
+		] {
+			check_symbol_pair(label, src, "probe", 1, 2);
+		}
+		let src = "function probe(x: number): number;\nfunction probe(x: number) { return x; }\nprobe(4);";
+		let m = NameMatcher::new("probe").unwrap();
+		assert_eq!(
+			find_definitions(label, src, &m)
+				.unwrap()
+				.iter()
+				.map(|h| h.line)
+				.collect::<Vec<_>>(),
+			[1, 2]
+		);
+		assert_eq!(
+			find_references(label, src, &m)
+				.unwrap()
+				.iter()
+				.map(|h| (h.line, h.is_definition))
+				.collect::<Vec<_>>(),
+			[(1, true), (2, true), (3, false)]
+		);
+	}
+}
+
+#[test]
+fn rust_audit_binding_definitions_and_uses() {
+	for (src, def, usage) in [
+		("fn run(items: Vec<u8>) { for Probe in items {\n drop(Probe); } }", 1, 2),
+		(
+			"fn run(arg: Option<u8>) { if let Some(Probe) = arg {\n drop(Probe); } }",
+			1,
+			2,
+		),
+		(
+			"fn run(arg: Option<u8>) { match arg { Some(Probe) if allowed() => {\n drop(Probe); }, _ => {} } }",
+			1,
+			2,
+		),
+		("fn run() { let f = |Probe: u8|\n Probe; }", 1, 2),
+		("fn run() { let f = |(Probe, _)|\n Probe; }", 1, 2),
+		("trait Api { type Probe; }\nfn call<T: Api>(_: T::Probe) {}", 1, 2),
+		("struct Row { Probe: u8 }\nfn read(row: Row) -> u8 { row.Probe }", 1, 2),
+		("fn run(Probe: u8) {\n let _ = Probe; }", 1, 2),
+		(
+			"fn run(input: (u8,u8)) {\n let (_, Probe) = input;\n let _ = Probe; }",
+			2,
+			3,
+		),
+		("use std::fmt::{Debug as Probe};\nfn run<T: Probe>() {}", 1, 2),
+		("fn run<Probe>() {\n let _: Option<Probe> = None; }", 1, 2),
+		("fn run<const Probe: usize>() {\n let _ = [(); Probe]; }", 1, 2),
+		(
+			"fn run(s: Shape) {\n let Shape { field: Some((Probe, _)), .. } = s else { return; };\n drop(Probe); }",
+			2,
+			3,
+		),
+		(
+			"fn run(s: Shape) {\n let Shape { ref Probe, .. } = s;\n drop(Probe); }",
+			2,
+			3,
+		),
+	] {
+		check_symbol_pair("src/lib.rs", src, "Probe", def, usage);
+	}
+	let src = "use source::Original as Alias;\nfn run(arg: Shape) { let Shape { field: Option::Some(x), .. } = arg else { return; }; }";
+	for name in ["source", "Original", "Shape", "field", "Option", "Some", "_"] {
+		assert!(
+			find_definitions("a.rs", src, &NameMatcher::new(name).unwrap())
+				.unwrap()
+				.is_empty(),
+			"{name}"
+		);
+	}
 }

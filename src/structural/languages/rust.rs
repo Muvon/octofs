@@ -18,8 +18,8 @@ use super::use_alias::aliased_use_bindings;
 use super::C_STYLE_COMMENTS;
 use super::{enclosing_owner, CalleeSyntax, SymbolKind};
 use super::{
-	extract_symbol_by_kinds, parse_call_target, simple_type_name, stem_and_directory, CallTarget, Language,
-	TypeRelationKind, QUALIFIER_SEPARATOR, SELF_RECEIVER, UNKNOWN_RECEIVER,
+	parse_call_target, simple_type_name, stem_and_directory, CallTarget, Language, TypeRelationKind,
+	QUALIFIER_SEPARATOR, SELF_RECEIVER, UNKNOWN_RECEIVER,
 };
 use super::{PatternGrammar, IDENTIFIER_EXPANDO};
 use crate::structural::graph::registry::{normalize_separators, resolve_relative_path, FileRegistry};
@@ -64,6 +64,7 @@ impl Language for Rust {
 	fn definition_kinds(&self) -> &'static [&'static str] {
 		&[
 			"function_item",
+			"function_signature_item",
 			"struct_item",
 			"enum_item",
 			"trait_item",
@@ -74,7 +75,54 @@ impl Language for Rust {
 			"type_item",
 			"union_item",
 			"macro_definition",
+			"enum_variant",
+			"associated_type",
+			"field_declaration",
+			"use_as_clause",
+			"type_parameter",
+			"const_parameter",
+			"let_declaration",
+			"parameter",
+			"let_condition",
+			"match_pattern",
+			"for_expression",
+			"closure_parameters",
 		]
+	}
+
+	fn visit_binding_nodes(&self, node: Node, contents: &str, visit: &mut dyn FnMut(Node, Node)) -> bool {
+		match node.kind() {
+			"use_as_clause" => {
+				if let Some(alias) = node
+					.child_by_field_name("alias")
+					.filter(|n| n.utf8_text(contents.as_bytes()) != Ok("_"))
+				{
+					visit(alias, node);
+				}
+			}
+			"parameter" | "let_declaration" | "let_condition" | "for_expression" => {
+				if let Some(pattern) = node.child_by_field_name("pattern") {
+					visit_pattern_bindings(pattern, visit);
+				}
+			}
+			"match_pattern" => {
+				// The guard is an expression, not a pattern.
+				let guard = node.child_by_field_name("condition");
+				for pattern in node.named_children(&mut node.walk()).filter(|n| Some(*n) != guard) {
+					visit_pattern_bindings(pattern, visit);
+				}
+			}
+			"closure_parameters" => {
+				for pattern in node.named_children(&mut node.walk()) {
+					// A typed closure parameter is visited as its own parameter node.
+					if pattern.kind() != "parameter" {
+						visit_pattern_bindings(pattern, visit);
+					}
+				}
+			}
+			_ => return false,
+		}
+		true
 	}
 
 	fn get_ts_language(&self) -> tree_sitter::Language {
@@ -133,7 +181,7 @@ impl Language for Rust {
 
 	fn symbol_kind(&self, node: Node, _contents: &str) -> SymbolKind {
 		match node.kind() {
-			"function_item" => SymbolKind::Function,
+			"function_item" | "function_signature_item" => SymbolKind::Function,
 			"struct_item" => SymbolKind::Struct,
 			"enum_item" => SymbolKind::Enum,
 			"trait_item" => SymbolKind::Trait,
@@ -153,6 +201,7 @@ impl Language for Rust {
 		// do (owned by the impl's type).
 		vec![
 			"function_item",
+			"function_signature_item",
 			"struct_item",
 			"enum_item",
 			"trait_item",
@@ -167,14 +216,31 @@ impl Language for Rust {
 		// different impls are distinguishable in an outline.
 		vec![
 			"function_item",
+			"function_signature_item",
 			"struct_item",
 			"enum_item",
 			"trait_item",
 			"impl_item",
+			"enum_variant",
+			"static_item",
+			"type_item",
+			"associated_type",
+			"union_item",
+			"field_declaration",
 			"mod_item",
 			"const_item",
 			"macro_definition",
 		]
+	}
+
+	fn extract_declaration_kind(&self, node: Node, _contents: &str) -> Option<&'static str> {
+		match node.kind() {
+			"enum_variant" => Some("variant"),
+			"field_declaration" => Some("field"),
+			"union_item" => Some("union"),
+			"static_item" => Some("static"),
+			_ => None,
+		}
 	}
 
 	fn extract_declaration_name(&self, node: Node, contents: &str) -> Option<String> {
@@ -194,7 +260,7 @@ impl Language for Rust {
 				None => type_name,
 			});
 		}
-		extract_symbol_by_kinds(node, contents, &["identifier", "name", "type_identifier"])
+		declared_name(node, contents)
 	}
 
 	fn extract_imports_exports(&self, node: Node, contents: &str) -> (Vec<String>, Vec<String>) {
@@ -457,6 +523,43 @@ fn is_standard_library_path(text: &str) -> bool {
 	["std::", "core::", "alloc::", "::std::", "::core::", "::alloc::"]
 		.iter()
 		.any(|prefix| text.trim_start().starts_with(prefix))
+}
+
+/// Walk binding positions only: a constructor, renamed field, path, type or initializer
+/// can contain identifiers too, but none of them introduces the local being looked up.
+fn visit_pattern_bindings(root: Node, visit: &mut dyn FnMut(Node, Node)) {
+	if root.kind() == "identifier" {
+		visit(root, root);
+		return;
+	}
+	let mut stack = vec![root];
+	while let Some(node) = stack.pop() {
+		match node.kind() {
+			"identifier" | "shorthand_field_identifier" => visit(node, node),
+			"field_pattern" => stack.extend(
+				node.child_by_field_name("pattern")
+					.or_else(|| node.child_by_field_name("name")),
+			),
+			"tuple_pattern"
+			| "slice_pattern"
+			| "struct_pattern"
+			| "tuple_struct_pattern"
+			| "ref_pattern"
+			| "reference_pattern"
+			| "mut_pattern"
+			| "captured_pattern"
+			| "or_pattern" => {
+				let constructor = node.child_by_field_name("type");
+				let start = stack.len();
+				stack.extend(
+					node.named_children(&mut node.walk())
+						.filter(|n| Some(*n) != constructor),
+				);
+				stack[start..].reverse();
+			}
+			_ => {}
+		}
+	}
 }
 
 /// Text of the node's `name` field.

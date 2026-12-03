@@ -236,19 +236,32 @@ impl Language for Elixir {
 		&["call"]
 	}
 
-	fn visit_binding_nodes(&self, node: Node, contents: &str, visit: &mut dyn FnMut(Node)) -> bool {
+	fn visit_binding_nodes(&self, node: Node, contents: &str, visit: &mut dyn FnMut(Node, Node)) -> bool {
 		let Some(macro_name) = call_macro_name(node, contents) else {
 			return false;
 		};
+		if matches!(macro_name.as_str(), "defmodule" | "defprotocol") {
+			if let Some(alias) = first_argument(node).filter(|arg| arg.kind() == "alias") {
+				visit(alias, node);
+				return true;
+			}
+		}
 		if FUNCTION_DEFINITION_MACROS.contains(&macro_name.as_str()) {
 			if let Some(head) = first_argument(node).and_then(definition_head_node) {
 				if matches!(head.kind(), "identifier" | "operator_identifier") {
-					visit(head);
+					visit(head, node);
 					return true;
 				}
 			}
 		}
 		false
+	}
+
+	fn extra_reference_name<'a>(&self, node: Node, contents: &'a str) -> Option<&'a str> {
+		if node.kind() != "alias" {
+			return None;
+		}
+		Some(module_name(node.utf8_text(contents.as_bytes()).ok()?))
 	}
 
 	fn get_symbol_kinds(&self) -> Vec<&'static str> {
@@ -473,10 +486,11 @@ fn definition_head_node(node: Node) -> Option<Node> {
 }
 
 fn normalize_module_name(name: String) -> String {
-	name.trim()
-		.trim_start_matches(':')
-		.trim_start_matches("Elixir.")
-		.to_string()
+	module_name(&name).to_owned()
+}
+
+fn module_name(name: &str) -> &str {
+	name.trim().trim_start_matches(':').trim_start_matches("Elixir.")
 }
 
 fn implementation_type(node: Node, contents: &str) -> Option<String> {

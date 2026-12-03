@@ -15,7 +15,7 @@
 //! Lua grammar: named function declarations, plus the graph facts
 //! (`require` imports, module-return exports, calls, owners).
 
-use super::{extract_call_target, parse_call_target, path_ends_with_name, CallTarget, CalleeSyntax, Language};
+use super::{parse_call_target, path_ends_with_name, CallTarget, CalleeSyntax, Language};
 use super::{BodyOpen, SymbolKind};
 use super::{PatternGrammar, DOLLAR_EXPANDO};
 use crate::structural::graph::registry::{resolve_relative_path, FileRegistry};
@@ -30,6 +30,16 @@ const CALLEE_SYNTAX: CalleeSyntax = CalleeSyntax {
 	self_receivers: &["self"],
 	..CalleeSyntax::DOTTED
 };
+
+fn function_name_node(node: Node) -> Option<Node> {
+	let name = node.child_by_field_name("name")?;
+	match name.kind() {
+		"identifier" => Some(name),
+		"dot_index_expression" => name.child_by_field_name("field"),
+		"method_index_expression" => name.child_by_field_name("method"),
+		_ => None,
+	}
+}
 
 impl Language for Lua {
 	fn name(&self) -> &'static str {
@@ -75,9 +85,17 @@ impl Language for Lua {
 	fn extract_declaration_name(&self, node: Node, contents: &str) -> Option<String> {
 		// The `name` field holds a possibly dotted path (`M.foo`); the item is
 		// named by its last segment.
-		let name = node.child_by_field_name("name")?;
-		let text = name.utf8_text(contents.as_bytes()).ok()?;
-		extract_call_target(text, &CALLEE_SYNTAX)
+		function_name_node(node)?
+			.utf8_text(contents.as_bytes())
+			.ok()
+			.map(str::to_owned)
+	}
+
+	fn visit_binding_nodes(&self, node: Node, _contents: &str, visit: &mut dyn FnMut(Node, Node)) -> bool {
+		if let Some(site) = function_name_node(node) {
+			visit(site, node);
+		}
+		true
 	}
 
 	fn body_open(&self) -> BodyOpen {

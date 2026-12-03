@@ -258,9 +258,10 @@ pub(crate) trait Language: Send + Sync {
 	}
 
 	/// For declarations with nested or multiple bindings, visit the precise name
-	/// nodes in source order. True means the list is authoritative (even if empty).
+	/// nodes in source order, paired with the source span to show for each definition.
+	/// True means the list is authoritative (even if empty).
 	/// Other declarations use the outline name and the grammar's direct name field.
-	fn visit_binding_nodes(&self, _node: Node, _contents: &str, _visit: &mut dyn FnMut(Node)) -> bool {
+	fn visit_binding_nodes(&self, _node: Node, _contents: &str, _visit: &mut dyn FnMut(Node, Node)) -> bool {
 		false
 	}
 

@@ -74,16 +74,32 @@ impl Language for TypeScript {
 			"class_declaration",
 			"abstract_class_declaration",
 			"method_definition",
+			"function_signature",
+			"method_signature",
+			"abstract_method_signature",
 			"interface_declaration",
 			"type_alias_declaration",
 			"enum_declaration",
 			"internal_module",
 			"module",
 			"variable_declarator",
+			"formal_parameters",
+			"arrow_function",
 		]
 	}
 
-	fn visit_binding_nodes(&self, node: Node, contents: &str, visit: &mut dyn FnMut(Node)) -> bool {
+	fn visit_binding_nodes(&self, node: Node, contents: &str, visit: &mut dyn FnMut(Node, Node)) -> bool {
+		if matches!(
+			node.kind(),
+			"function_signature" | "method_signature" | "abstract_method_signature"
+		) {
+			if let Some(name) = node.child_by_field_name("name") {
+				if name.kind() != "computed_property_name" {
+					visit(name, node);
+				}
+			}
+			return true;
+		}
 		JavaScript {}.visit_binding_nodes(node, contents, visit)
 	}
 
@@ -339,8 +355,8 @@ impl Language for Tsx {
 		TypeScript {}.definition_kinds()
 	}
 
-	fn visit_binding_nodes(&self, node: Node, contents: &str, visit: &mut dyn FnMut(Node)) -> bool {
-		JavaScript {}.visit_binding_nodes(node, contents, visit)
+	fn visit_binding_nodes(&self, node: Node, contents: &str, visit: &mut dyn FnMut(Node, Node)) -> bool {
+		TypeScript {}.visit_binding_nodes(node, contents, visit)
 	}
 
 	fn get_ts_language(&self) -> tree_sitter::Language {

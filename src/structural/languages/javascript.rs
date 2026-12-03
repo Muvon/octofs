@@ -81,28 +81,49 @@ impl Language for JavaScript {
 			"class_declaration",
 			"method_definition",
 			"variable_declarator",
+			"formal_parameters",
+			"arrow_function",
 		]
 	}
 
-	fn visit_binding_nodes(&self, node: Node, _contents: &str, visit: &mut dyn FnMut(Node)) -> bool {
-		if node.kind() != "variable_declarator" {
-			return false;
-		}
-		let Some(root) = node.child_by_field_name("name") else {
+	fn visit_binding_nodes(&self, node: Node, _contents: &str, visit: &mut dyn FnMut(Node, Node)) -> bool {
+		let root = match node.kind() {
+			"variable_declarator" => node.child_by_field_name("name"),
+			"formal_parameters" => Some(node),
+			// Parenthesized arrow parameters have their own formal_parameters node.
+			"arrow_function" => node.child_by_field_name("parameter"),
+			_ => return false,
+		};
+		let Some(root) = root else {
 			return true;
+		};
+		// A parameter lookup should show its own line, not the whole list or arrow body.
+		let declaration = |site| {
+			if node.kind() == "variable_declarator" {
+				node
+			} else {
+				site
+			}
 		};
 		// Follow binding positions, never object keys, computed expressions or defaults.
 		if root.kind() == "identifier" {
-			visit(root);
+			visit(root, declaration(root));
 			return true;
 		}
 		let mut stack = vec![root];
 		while let Some(binding) = stack.pop() {
 			match binding.kind() {
-				"identifier" | "shorthand_property_identifier_pattern" => visit(binding),
+				"identifier" | "shorthand_property_identifier_pattern" => visit(binding, declaration(binding)),
 				"pair_pattern" => stack.extend(binding.child_by_field_name("value")),
 				"assignment_pattern" | "object_assignment_pattern" => stack.extend(binding.child_by_field_name("left")),
-				"rest_pattern" | "array_pattern" | "object_pattern" => {
+				"required_parameter" | "optional_parameter" => {
+					stack.extend(
+						binding
+							.child_by_field_name("pattern")
+							.or_else(|| binding.child_by_field_name("name")),
+					);
+				}
+				"formal_parameters" | "rest_pattern" | "array_pattern" | "object_pattern" => {
 					let start = stack.len();
 					stack.extend(binding.named_children(&mut binding.walk()));
 					stack[start..].reverse();
