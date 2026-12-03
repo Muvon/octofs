@@ -288,24 +288,14 @@ fn is_identifier_kind(kind: &str) -> bool {
 /// Markdown definitions are its headings — the outline's own extraction, so
 /// the two agree on what a heading is (fenced code excluded).
 fn markdown_heading_hits(contents: &str, matcher: &NameMatcher) -> Vec<SymbolHit> {
-	signature_extractor::extract_markdown_signatures(contents)
-		.into_iter()
-		.filter(|item| matcher.matches(&item.name))
-		.map(|item| {
-			// The heading text's column: the first non-`#`, non-space byte of
-			// the heading line.
-			let column = contents
-				.lines()
-				.nth(item.start_line - 1)
-				.map(|line| line.len() - line.trim_start_matches('#').trim_start().len())
-				.unwrap_or(0);
-			SymbolHit {
-				line: item.start_line,
-				line_count: 1,
-				column,
-				is_definition: true,
-				breadcrumb: None,
-			}
+	signature_extractor::markdown_headings(contents)
+		.filter(|h| matcher.matches(h.name))
+		.map(|h| SymbolHit {
+			line: h.line,
+			line_count: 1,
+			column: h.column,
+			is_definition: true,
+			breadcrumb: None,
 		})
 		.collect()
 }

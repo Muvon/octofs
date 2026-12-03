@@ -246,17 +246,13 @@ async fn symbol_file(
 		.await
 		.map_err(|e| anyhow!("Permission denied. Cannot read file: {e}"))?
 		.ok_or_else(|| anyhow!("File is too large (>5MB)"))?;
-	// Lossy decode like the outline: a mostly-binary file yields no hits
-	// rather than an encoding error.
-	let content = String::from_utf8_lossy(&bytes).into_owned();
 	let label = path.to_string();
 	let matcher = matcher.clone();
-	// Parsing is CPU-bound: keep it off the async reactor; the content stays
-	// here for rendering, so the closure parses a clone.
-	let parse_content = content.clone();
 	let body = tokio::task::spawn_blocking(move || -> Result<Option<String>, String> {
-		let hits = symbol_hits(&label, &parse_content, &matcher, flags)?;
-		Ok(render_hits_body(&parse_content, &hits, &matcher, flags, context))
+		// Borrow valid UTF-8 from the read buffer, keeping lossy decoding for binary input.
+		let content = String::from_utf8_lossy(&bytes);
+		let hits = symbol_hits(&label, &content, &matcher, flags)?;
+		Ok(render_hits_body(&content, &hits, &matcher, flags, context))
 	})
 	.await
 	.map_err(|e| anyhow!("Failed to search symbols: {e}"))?

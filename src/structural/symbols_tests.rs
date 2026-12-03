@@ -386,6 +386,16 @@ fn markdown_headings_are_symbol_definitions() {
 }
 
 #[test]
+fn markdown_heading_columns_preserve_indentation_and_utf8_byte_offsets() {
+	let src = "##\u{2003}Café\r\n  # indented\r\n~~~md\r\n# fenced\r\n~~~\r\n\t## last";
+	let hits = find_definitions("a.md", src, &NameMatcher::new("*").unwrap()).unwrap();
+	assert_eq!(
+		hits.iter().map(|h| (h.line, h.column)).collect::<Vec<_>>(),
+		[(1, 5), (2, 2), (6, 1)]
+	);
+}
+
+#[test]
 fn svelte_symbols_resolve_in_script_blocks_at_file_coordinates() {
 	let src = "<script>\n\tfunction greet() {\n\t\treturn \"hi\";\n\t}\n\n\tlet message = greet();\n</script>\n\n<h1>title</h1>\n";
 	let hits = find_definitions("a.svelte", src, &NameMatcher::new("greet").unwrap()).unwrap();

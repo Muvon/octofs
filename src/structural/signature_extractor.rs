@@ -155,41 +155,50 @@ fn map_node_kind_to_simple(kind: &str) -> String {
 /// `#`-prefixed line inside a fenced code block (a shell shebang, a Python
 /// comment, a C #include, ...) is not a heading.
 pub(super) fn extract_markdown_signatures(contents: &str) -> Vec<OutlineItem> {
-	let mut items = Vec::new();
+	markdown_headings(contents)
+		.map(|h| OutlineItem {
+			kind: format!("heading{}", h.level),
+			name: h.name.to_string(),
+			start_line: h.line,
+			sig_lines: 1,
+		})
+		.collect()
+}
+
+pub(super) struct MarkdownHeading<'a> {
+	pub name: &'a str,
+	pub line: usize,
+	pub column: usize,
+	level: usize,
+}
+
+/// Outlines and symbol hits share fence recognition and heading coordinates.
+pub(super) fn markdown_headings(contents: &str) -> impl Iterator<Item = MarkdownHeading<'_>> {
 	let mut fence_marker: Option<String> = None;
-
-	for (line_idx, line) in contents.lines().enumerate() {
+	contents.lines().enumerate().filter_map(move |(line_idx, line)| {
 		let trimmed = line.trim();
-
 		if let Some(fence) = detect_code_fence(trimmed) {
 			match &fence_marker {
 				None => fence_marker = Some(fence),
 				Some(marker) if trimmed.starts_with(marker.as_str()) => fence_marker = None,
 				_ => {}
 			}
-			continue;
+			return None;
+		}
+		if fence_marker.is_some() || !trimmed.starts_with('#') {
+			return None;
 		}
 
-		if fence_marker.is_some() {
-			continue;
-		}
-
-		if trimmed.starts_with('#') {
-			let heading_level = trimmed.chars().take_while(|&c| c == '#').count();
-			let heading_text = trimmed.trim_start_matches('#').trim();
-
-			if !heading_text.is_empty() {
-				items.push(OutlineItem {
-					kind: format!("heading{heading_level}"),
-					name: heading_text.to_string(),
-					start_line: line_idx + 1,
-					sig_lines: 1,
-				});
-			}
-		}
-	}
-
-	items
+		let rest = trimmed.trim_start_matches('#');
+		let name = rest.trim();
+		(!name.is_empty()).then(|| MarkdownHeading {
+			name,
+			line: line_idx + 1,
+			// An indented heading points at its first '#', as in existing symbol hits.
+			column: line.len() - line.trim_start_matches('#').trim_start().len(),
+			level: trimmed.len() - rest.len(),
+		})
+	})
 }
 
 /// Detect a code fence opening or closing: ``` or ~~~ (or longer runs),

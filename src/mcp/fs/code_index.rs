@@ -347,8 +347,7 @@ impl TokenFilter {
 	}
 
 	fn insert(&mut self, hash: u64) {
-		let positions: Vec<u64> = self.positions(hash).collect();
-		for position in positions {
+		for position in self.positions(hash) {
 			self.bits[(position / BITS_PER_WORD as u64) as usize] |= 1 << (position % BITS_PER_WORD as u64);
 		}
 	}

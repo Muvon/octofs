@@ -105,6 +105,20 @@ fn the_filter_has_no_false_negatives_and_few_false_positives() {
 }
 
 #[test]
+fn filter_bit_layout_is_unchanged_at_both_densities() {
+	let hashes = [0, 1, 63, 64, 0x0123_4567_89ab_cdef, 0xdead_beef_badd_cafe, u64::MAX];
+	assert_eq!(
+		&*TokenFilter::build(&hashes, BITS_PER_TOKEN).bits,
+		&[0xa400029001004fff, 0xffc4a02012400bff]
+	);
+	assert_eq!(
+		&*TokenFilter::build(&hashes, MIN_BITS_PER_TOKEN).bits,
+		&[0xf000a0101040081f]
+	);
+	assert_eq!(&*TokenFilter::build(&[], BITS_PER_TOKEN).bits, &[0]);
+}
+
+#[test]
 fn a_smaller_filter_still_has_no_false_negatives() {
 	let mut hashes: Vec<u64> = (0..2000).map(|n| hash_run(format!("t{n}").as_bytes())).collect();
 	hashes.sort_unstable();

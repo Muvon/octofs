@@ -6851,6 +6851,18 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn symbol_single_file_invalid_utf8_keeps_lossy_text_and_line_ids() {
+		let file = create_test_rs_file("").await;
+		fs::write(file.path(), b"fn needle() { /* \xff */ }").await.unwrap();
+		let call = McpToolCall::test_call("symbol", json!({"path":file.path(), "name":"needle"}));
+		let decoded = "fn needle() { /* \u{fffd} */ }";
+		assert_eq!(
+			execute_symbol(&call).await.unwrap(),
+			format!("{} {decoded}", lid(decoded, 1))
+		);
+	}
+
+	#[tokio::test]
 	async fn symbol_references_group_and_tag_definition_sites() {
 		let src = "impl Store {\n\tpub fn flush(&mut self) {\n\t\tOk(())\n\t}\n\tfn drain(&mut self) {\n\t\tself.flush();\n\t}\n}\n\nfn main() {\n\tstore.flush();\n}\n";
 		let file = create_test_rs_file(src).await;
