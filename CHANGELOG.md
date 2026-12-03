@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.29.4] - 2026-12-03
+
+Code search resolves imports by source language, recognizes language-specific declarations and bindings, and searches unindexed files with corrected Markdown heading locations.
+
+### 🐛 Bug Fixes & Stability
+
+- **graph**: resolve imports using their source language `3874f62f`
+- **structural**: recognize additional language declarations `0ab7b03f`
+- **structural**: recognize language-specific symbol bindings `fb43a0ac`
+- **structural**: fix cross-language symbol binding detection `fe371670`
+- **symbols**: fix symbol search and markdown heading locations `d6b3da5c`
+- **fs**: include unindexed files in symbol searches `fed5e380`
+
 ## [0.29.3] - 2026-12-02
 
 Filesystem views and batch edit inputs are now validated.
