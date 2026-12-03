@@ -714,3 +714,133 @@ fn a_call_that_names_its_module_inline_is_an_import_line() {
 	assert!(import_lines("php", "\\App\\Models\\User::find();", "User"));
 	assert!(import_lines("elixir", "MyApp.Repo.get(id)", "Repo"));
 }
+
+#[test]
+fn language_audit_exercises_every_registered_extension() {
+	use crate::structural::{ast_search, graph, outline, symbols};
+
+	for (language, make) in super::LANGUAGES {
+		// The call or declaration used as the AST pattern is on its own line
+		// so an accidental match in a different construct cannot pass.
+		let (src, name, declared, pattern, matched) = match language {
+			"rust" => ("fn probe() {}\nfn run(){\nprobe();\n}", "probe", 1, "probe()", 3),
+			"javascript" | "typescript" | "tsx" => (
+				"function* probe() {}\nfunction run(){\nprobe();\n}",
+				"probe",
+				1,
+				"probe()",
+				3,
+			),
+			"python" => ("def probe(): pass\ndef run():\n    probe()", "probe", 1, "probe()", 3),
+			"go" => (
+				"package a\nfunc probe() {}\nfunc run(){\nprobe()\n}",
+				"probe",
+				2,
+				"probe()",
+				4,
+			),
+			"java" => (
+				"class A {\nvoid probe(){}\nvoid run(){\nprobe();\n}}",
+				"probe",
+				2,
+				"probe()",
+				4,
+			),
+			"cpp" => (
+				"void probe(void) {}\nvoid run(void){\nprobe();\n}",
+				"probe",
+				1,
+				"probe()",
+				3,
+			),
+			"php" => (
+				"<?php\nfunction probe() {}\nfunction run(){\nprobe();\n}",
+				"probe",
+				2,
+				"probe()",
+				4,
+			),
+			"bash" => ("probe(){ :; }\nrun(){\nprobe arg\n}", "probe", 1, "probe arg", 3),
+			"ruby" => ("def probe\nend\ndef run\nprobe()\nend", "probe", 1, "probe()", 4),
+			"lua" => (
+				"function probe() end\nfunction run()\nprobe()\nend",
+				"probe",
+				1,
+				"probe()",
+				3,
+			),
+			"swift" => ("func probe() {}\nfunc run(){\nprobe()\n}", "probe", 1, "probe()", 3),
+			"elixir" => (
+				"defmodule A do\n def probe(n), do: n\n def run() do\n probe(42)\n end\nend",
+				"probe",
+				2,
+				"probe(42)",
+				4,
+			),
+			"svelte" => (
+				"<script>\nfunction* probe() {}\nfunction run(){\nprobe();\n}\n</script>",
+				"probe",
+				2,
+				"probe()",
+				4,
+			),
+			"css" => (".probe { color: red; }", ".probe", 1, "", 0),
+			"json" => (r#"{"probe": 1}"#, "probe", 1, "", 0),
+			_ => panic!("add a structural fixture for {language}"),
+		};
+		for ext in make().extensions() {
+			let path = format!("audit.{ext}");
+			assert_eq!(super::language_for_extension(ext), Some(language));
+			let items = outline(&path, src).unwrap();
+			assert!(
+				items.iter().any(|i| i.name == name && i.start_line == declared),
+				"{path}: {items:?}"
+			);
+			let matcher = symbols::NameMatcher::new(name).unwrap();
+			if !pattern.is_empty() {
+				let defs = symbols::find_definitions(&path, src, &matcher).unwrap();
+				assert_eq!(defs.iter().map(|d| d.line).collect::<Vec<_>>(), [declared], "{path}");
+				let refs = symbols::find_references(&path, src, &matcher).unwrap();
+				assert_eq!(
+					refs.iter().map(|r| (r.line, r.is_definition)).collect::<Vec<_>>(),
+					[(declared, true), (matched, false)],
+					"{path}"
+				);
+				let grammar = ast_search::ast_language(&path).expect(&path);
+				let hits = ast_search::search_source(grammar, src, pattern).unwrap();
+				assert_eq!(hits.iter().map(|h| h.line).collect::<Vec<_>>(), [matched], "{path}");
+			} else {
+				assert!(ast_search::ast_language(&path).is_none(), "{path}");
+				assert!(symbols::find_definitions(&path, src, &matcher)
+					.unwrap_err()
+					.contains("not supported"));
+			}
+			if language == "json" {
+				assert!(!super::graph_languages().contains(language));
+				continue;
+			}
+			let graph = graph::build_graph(vec![graph::SourceFile {
+				path: path.clone(),
+				language,
+				contents: src.into(),
+			}]);
+			let target = graph
+				.nodes
+				.values()
+				.find(|n| n.name == name && n.start_line as usize == declared)
+				.expect(&path);
+			if language != "css" {
+				assert!(
+					graph
+						.relationships
+						.iter()
+						.any(|e| e.relation == graph::RelationType::Calls
+							&& e.target == target.id
+							&& graph.nodes[&e.source].name == "run"),
+					"{path}: {:?}",
+					graph.relationships
+				);
+			}
+		}
+	}
+}

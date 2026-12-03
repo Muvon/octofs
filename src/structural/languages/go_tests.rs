@@ -172,6 +172,7 @@ fn exported_type_var_and_const_names_are_reported() {
 	// A type/var/const name lives one level down inside its spec node.
 	for (source, kind, expected) in [
 		("package main\n\ntype Server struct{}\n", "type_declaration", "Server"),
+		("package main\n\ntype Alias = int\n", "type_declaration", "Alias"),
 		("package main\n\nvar Public = 1\n", "var_declaration", "Public"),
 		("package main\n\nconst Public = 1\n", "const_declaration", "Public"),
 	] {

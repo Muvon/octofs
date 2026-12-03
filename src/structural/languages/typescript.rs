@@ -31,6 +31,13 @@ use tree_sitter::Node;
 
 pub(crate) struct TypeScript {}
 
+const SIGNATURE_KINDS: [&str; 3] = ["function_signature", "method_signature", "abstract_method_signature"];
+
+fn static_signature_name(node: Node) -> Option<Node> {
+	node.child_by_field_name("name")
+		.filter(|name| name.kind() != "computed_property_name")
+}
+
 /// Extensions tried when an import omits its own; TypeScript first so a
 /// TypeScript project resolves to its sources over compiled output.
 const RESOLVE_EXTENSIONS: [&str; 6] = ["ts", "tsx", "d.ts", "js", "jsx", "mjs"];
@@ -89,14 +96,9 @@ impl Language for TypeScript {
 	}
 
 	fn visit_binding_nodes(&self, node: Node, contents: &str, visit: &mut dyn FnMut(Node, Node)) -> bool {
-		if matches!(
-			node.kind(),
-			"function_signature" | "method_signature" | "abstract_method_signature"
-		) {
-			if let Some(name) = node.child_by_field_name("name") {
-				if name.kind() != "computed_property_name" {
-					visit(name, node);
-				}
+		if SIGNATURE_KINDS.contains(&node.kind()) {
+			if let Some(name) = static_signature_name(node) {
+				visit(name, node);
 			}
 			return true;
 		}
@@ -132,21 +134,10 @@ impl Language for TypeScript {
 	}
 
 	fn get_outline_kinds(&self) -> Vec<&'static str> {
-		// Mirrors JavaScript plus the TypeScript-only declaration forms;
-		// import/export statements are dropped. internal_module/module are the
-		// namespace/module containers, so their members are attributable.
-		vec![
-			"function_declaration",
-			"method_definition",
-			"arrow_function",
-			"function_expression",
-			"class_declaration",
-			"interface_declaration",
-			"type_alias_declaration",
-			"enum_declaration",
-			"internal_module",
-			"module",
-		]
+		let mut kinds = self.get_symbol_kinds();
+		// Namespace containers are useful in an outline, but not standalone graph symbols.
+		kinds.extend(["internal_module", "module"]);
+		kinds
 	}
 
 	fn extract_symbol_owner(&self, node: Node, contents: &str) -> Option<String> {
@@ -194,6 +185,7 @@ impl Language for TypeScript {
 	// The kinds TypeScript shares with JavaScript are JavaScript's.
 	fn symbol_kind(&self, node: Node, contents: &str) -> SymbolKind {
 		match node.kind() {
+			"function_signature" | "method_signature" | "abstract_method_signature" => SymbolKind::Function,
 			"abstract_class_declaration" => SymbolKind::Class,
 			"interface_declaration" => SymbolKind::Interface,
 			"type_alias_declaration" => SymbolKind::Type,
@@ -203,22 +195,28 @@ impl Language for TypeScript {
 	}
 
 	fn get_symbol_kinds(&self) -> Vec<&'static str> {
-		// The outline's namespace containers are not symbols of their own.
-		vec![
-			"function_declaration",
-			"method_definition",
-			"arrow_function",
-			"function_expression",
-			"class_declaration",
+		let mut kinds = JavaScript {}.get_symbol_kinds();
+		kinds.extend(SIGNATURE_KINDS);
+		kinds.extend([
 			"abstract_class_declaration",
 			"interface_declaration",
 			"type_alias_declaration",
 			"enum_declaration",
-		]
+		]);
+		kinds
 	}
 
 	fn extract_declaration_name(&self, node: Node, contents: &str) -> Option<String> {
-		if matches!(node.kind(), "arrow_function" | "function_expression") {
+		if SIGNATURE_KINDS.contains(&node.kind()) {
+			return static_signature_name(node)?
+				.utf8_text(contents.as_bytes())
+				.ok()
+				.map(str::to_string);
+		}
+		if matches!(
+			node.kind(),
+			"arrow_function" | "function_expression" | "generator_function"
+		) {
 			return function_value_name(node, contents);
 		}
 		extract_symbol_by_kinds(node, contents, &["identifier", "name"])

@@ -1897,3 +1897,29 @@ fn an_elixir_module_is_imported_by_the_name_its_file_declares() {
 		&["lib/my_app/accounts.ex"],
 	);
 }
+
+#[test]
+#[serial]
+fn language_audit_svelte_module_reexport_leads_back_to_the_caller() {
+	let root = project(&[
+		("src/lib/a.ts", "export function original() {}"),
+		("src/other/b.ts", "export function original() {}"),
+		(
+			"src/Barrel.svelte",
+			"<script module>\nexport { original as renamed } from './lib/a';\n</script>",
+		),
+		(
+			"src/user.ts",
+			"import { renamed } from './Barrel.svelte';\nexport function run(){ renamed(); }",
+		),
+		NOISE,
+	]);
+	assert_same(
+		root.path(),
+		GraphRelation::Callers,
+		Some("original"),
+		Some("src/lib/a.ts"),
+		1,
+		&["src/user.ts:2  function  run"],
+	);
+}

@@ -297,3 +297,19 @@ fn an_at_sign_in_a_path_does_not_make_two_owners_one_declaration() {
 		.iter()
 		.any(|edge| edge.source == "app/@modal/page.ts::go" && edge.relation == RelationType::Calls));
 }
+
+#[test]
+fn language_audit_computed_signatures_are_not_static_graph_targets() {
+	let graph = build_graph(vec![SourceFile {
+		path: "api.ts".into(),
+		language: "typescript",
+		contents: "interface Api { [key](): void; read(): void; }".into(),
+	}]);
+	let methods: Vec<_> = graph
+		.nodes
+		.values()
+		.filter(|n| n.kind == "function")
+		.map(|n| n.name.as_str())
+		.collect();
+	assert_eq!(methods, ["read"]);
+}

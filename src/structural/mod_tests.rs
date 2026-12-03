@@ -19,45 +19,32 @@ use super::{is_supported, outline, MAX_SIGNATURE_LINES};
 
 #[test]
 fn extension_mapping_covers_all_supported_languages() {
-	for (path, expected) in [
-		("a.rs", "rust"),
-		("a.py", "python"),
-		("a.js", "javascript"),
-		("a.mjs", "javascript"),
-		("a.jsx", "javascript"),
-		("a.ts", "typescript"),
-		("a.tsx", "typescript"),
-		("a.go", "go"),
-		("a.java", "java"),
-		("a.cpp", "cpp"),
-		("a.cc", "cpp"),
-		("a.c", "cpp"),
-		("a.h", "cpp"),
-		("a.cppm", "cpp"),
-		("a.php", "php"),
-		("a.sh", "bash"),
-		("a.bash", "bash"),
-		("a.rb", "ruby"),
-		("a.lua", "lua"),
-		("a.json", "json"),
-		("a.swift", "swift"),
-		("a.svelte", "svelte"),
-		("a.css", "css"),
-		("a.scss", "css"),
-		("a.sass", "css"),
-		("a.ex", "elixir"),
-		("a.exs", "elixir"),
-		("a.md", "markdown"),
-		("a.markdown", "markdown"),
+	for (extensions, language) in [
+		("rs", "rust"),
+		("py", "python"),
+		("js jsx mjs cjs", "javascript"),
+		("ts mts cts", "typescript"),
+		("tsx", "tsx"),
+		("go", "go"),
+		("java", "java"),
+		(
+			"c h cpp cc cxx c++ hpp hxx hh h++ cppm ixx mxx ccm cxxm ipp tpp inl",
+			"cpp",
+		),
+		("php", "php"),
+		("sh bash", "bash"),
+		("rb", "ruby"),
+		("lua", "lua"),
+		("json", "json"),
+		("swift", "swift"),
+		("svelte", "svelte"),
+		("css scss sass", "css"),
+		("ex exs", "elixir"),
+		("md markdown", "markdown"),
 	] {
-		assert!(is_supported(path), "{path} should be supported");
-		let src = match expected {
-			"markdown" => "# h\n",
-			_ => "",
-		};
-		// The language resolves (no unsupported-extension error); an empty
-		// file simply has no items.
-		assert!(outline(path, src).is_ok(), "{path} should resolve to {expected}");
+		for extension in extensions.split_whitespace() {
+			assert_eq!(super::language_for_extension(extension), Some(language), "{extension}");
+		}
 	}
 	// Case-insensitive and URL-shaped labels resolve by their last component.
 	assert!(is_supported("SRC/A.RS"));
@@ -120,19 +107,22 @@ fn python_bodies_open_at_the_colon_line() {
 #[test]
 fn markdown_outline_is_headings_and_ignores_fenced_code() {
 	let src = "# Title\n\ntext\n\n## Section\n\n```bash\n# not a heading\n```\n\n### Deep\n";
-	let items = outline("a.md", src).unwrap();
-	let summary: Vec<(&str, &str, usize)> = items
-		.iter()
-		.map(|i| (i.kind.as_str(), i.name.as_str(), i.start_line))
-		.collect();
-	assert_eq!(
-		summary,
-		vec![
-			("heading1", "Title", 1),
-			("heading2", "Section", 5),
-			("heading3", "Deep", 11)
-		]
-	);
+	for path in ["a.md", "a.markdown"] {
+		assert!(super::ast_search::ast_language(path).is_none());
+		let items = outline(path, src).unwrap();
+		let summary: Vec<(&str, &str, usize)> = items
+			.iter()
+			.map(|i| (i.kind.as_str(), i.name.as_str(), i.start_line))
+			.collect();
+		assert_eq!(
+			summary,
+			vec![
+				("heading1", "Title", 1),
+				("heading2", "Section", 5),
+				("heading3", "Deep", 11)
+			]
+		);
+	}
 }
 
 #[test]
@@ -209,4 +199,48 @@ fn swift_extensions_are_outline_containers() {
 	let items = outline("a.swift", src).unwrap();
 	let summary: Vec<(&str, &str)> = items.iter().map(|i| (i.kind.as_str(), i.name.as_str())).collect();
 	assert_eq!(summary, vec![("class", "Foo"), ("function", "bar")]);
+}
+
+#[test]
+fn language_audit_outline_names_agree_with_typed_graph_declarations() {
+	use super::graph::{build_graph, SourceFile};
+
+	let api = "abstract class Api {\n abstract read(): void;\n}\ninterface Store {\n open(): void;\n}\ndeclare function external(): void;";
+	let ts_items = [
+		("Api", "class", 1),
+		("read", "function", 2),
+		("open", "function", 5),
+		("external", "function", 7),
+	];
+	for (path, src, expected) in [
+		("a.go", "package api\ntype Alias = int", &[("Alias", "type", 2)][..]),
+		(
+			"a.rb",
+			"obj = Object.new\ndef obj.read\nend",
+			&[("read", "function", 2)],
+		),
+		("a.ts", api, ts_items.as_slice()),
+		("a.swift", "protocol Api {\n func read()\n}", &[("read", "function", 2)]),
+	] {
+		let items = outline(path, src).unwrap();
+		let graph = build_graph(vec![SourceFile {
+			path: path.into(),
+			language: super::language_for_extension(&super::path_extension(path)).unwrap(),
+			contents: src.into(),
+		}]);
+		for &(name, kind, line) in expected {
+			assert!(
+				items.iter().any(|i| i.name == name && i.start_line == line),
+				"{path}: {name} in {items:?}"
+			);
+			assert!(
+				graph
+					.nodes
+					.values()
+					.any(|n| n.name == name && n.kind == kind && n.start_line as usize == line),
+				"{path}: {name} in {:?}",
+				graph.nodes
+			);
+		}
+	}
 }

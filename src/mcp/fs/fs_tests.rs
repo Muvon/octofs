@@ -7398,6 +7398,53 @@ mod tests {
 		}
 	}
 
+	#[tokio::test]
+	async fn language_audit_callable_declarations_are_real_callee_targets() {
+		for (path, src, expected) in [
+			(
+				"a.js",
+				"function* stream() {}\nfunction run(){ stream(); }",
+				"1  function  stream",
+			),
+			(
+				"a.mjs",
+				"const stream = function* () {};\nfunction run(){ stream(); }",
+				"1  function  stream",
+			),
+			(
+				"a.ts",
+				"interface Api {\n read(): void;\n}\nfunction run(a: Api){ a.read(); }",
+				"2  function  Api::read (guess)",
+			),
+			(
+				"a.tsx",
+				"abstract class Api {\n abstract read(): void;\n}\nfunction run(a: Api){ a.read(); }",
+				"2  function  Api::read (guess)",
+			),
+			(
+				"a.swift",
+				"protocol Api {\n func read()\n}\nfunc run(_ a: any Api){ a.read() }",
+				"2  function  Api::read (guess)",
+			),
+			(
+				"a.d.ts",
+				"declare function external(): void;\n",
+				"1  function  external (guess)",
+			),
+		] {
+			let root = graph_project(&[(path, src)]).await;
+			if path == "a.d.ts" {
+				fs::write(root.path().join("consumer.ts"), "function run(){ external(); }")
+					.await
+					.unwrap();
+			}
+			let out = execute_symbol(&symbol_in(&root, json!({"relation":"callees","name":"run"})))
+				.await
+				.unwrap();
+			assert_eq!(out, format!("depth 1:\n  {path}:{expected}"), "{path}");
+		}
+	}
+
 	const GRAPH_MAIN: &str = "mod util;\nuse crate::util::helper;\n\nfn main() {\n\thelper();\n}\n";
 	const GRAPH_UTIL: &str = "pub fn helper() {\n\tinner();\n}\n\nfn inner() {}\n";
 	const GRAPH_MODEL: &str = "pub trait Shape {\n\tfn area(&self) -> f64;\n}\n\npub struct Square;\n\nimpl Shape for Square {\n\tfn area(&self) -> f64 {\n\t\t1.0\n\t}\n}\n";

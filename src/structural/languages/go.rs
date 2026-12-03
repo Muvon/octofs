@@ -121,7 +121,7 @@ impl Language for Go {
 	fn symbol_kind(&self, node: Node, _contents: &str) -> SymbolKind {
 		match node.kind() {
 			"function_declaration" | "method_declaration" => SymbolKind::Function,
-			"type_spec" => SymbolKind::Type,
+			"type_spec" | "type_alias" => SymbolKind::Type,
 			_ => SymbolKind::Other,
 		}
 	}
@@ -138,7 +138,7 @@ impl Language for Go {
 		// are the only way the default name scan resolves them — and grouped
 		// declarations (`type ( A ...; B ... )`) yield one item per spec.
 		// const/var/import declarations declare no single named item.
-		vec!["function_declaration", "method_declaration", "type_spec"]
+		vec!["function_declaration", "method_declaration", "type_spec", "type_alias"]
 	}
 
 	fn extract_imports_exports(&self, node: Node, contents: &str) -> (Vec<String>, Vec<String>) {
@@ -163,7 +163,7 @@ impl Language for Go {
 				exports.extend(exported_name(node, contents));
 				let mut cursor = node.walk();
 				for child in node.children(&mut cursor) {
-					if matches!(child.kind(), "type_spec" | "var_spec" | "const_spec") {
+					if matches!(child.kind(), "type_spec" | "type_alias" | "var_spec" | "const_spec") {
 						exports.extend(exported_name(child, contents));
 					}
 				}

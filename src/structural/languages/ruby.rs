@@ -18,8 +18,8 @@
 use super::HASH_COMMENTS;
 use super::{enclosing_owner, BodyOpen, CalleeSyntax, SymbolKind};
 use super::{
-	extract_symbol_by_kinds, parse_call_target, path_ends_with_components, path_ends_with_name, simple_type_name,
-	CallTarget, Language, TypeRelationKind,
+	parse_call_target, path_ends_with_components, path_ends_with_name, simple_type_name, CallTarget, Language,
+	TypeRelationKind,
 };
 use super::{PatternGrammar, IDENTIFIER_EXPANDO};
 use crate::structural::graph::registry::{resolve_relative_path, FileRegistry};
@@ -107,7 +107,11 @@ impl Language for Ruby {
 			}
 			return None;
 		}
-		extract_symbol_by_kinds(node, contents, &["identifier", "name", "type_identifier"])
+		// A singleton method can have an identifier receiver before its name.
+		node.child_by_field_name("name")?
+			.utf8_text(contents.as_bytes())
+			.ok()
+			.map(str::to_string)
 	}
 
 	fn body_open(&self) -> BodyOpen {

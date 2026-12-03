@@ -132,7 +132,7 @@ impl Language for Swift {
 
 	fn symbol_kind(&self, node: Node, _contents: &str) -> SymbolKind {
 		match node.kind() {
-			"function_declaration" | "init_declaration" => SymbolKind::Function,
+			"function_declaration" | "protocol_function_declaration" | "init_declaration" => SymbolKind::Function,
 			"class_declaration" => SymbolKind::Class,
 			"protocol_declaration" => SymbolKind::Interface,
 			"typealias_declaration" => SymbolKind::Type,
@@ -160,6 +160,7 @@ impl Language for Swift {
 		// in this grammar; property/subscript/import declarations are dropped.
 		vec![
 			"function_declaration",
+			"protocol_function_declaration",
 			"class_declaration",
 			"protocol_declaration",
 			"init_declaration",

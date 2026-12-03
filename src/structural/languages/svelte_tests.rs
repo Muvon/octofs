@@ -121,3 +121,12 @@ fn script_block_joins_the_graph_as_typescript() {
 	let main = &graph.nodes["src/App.svelte::main"];
 	assert_eq!(main.start_line, 3);
 }
+
+#[test]
+fn language_audit_reexport_prefilter_accepts_inline_scripts_not_ordinary_imports() {
+	let lang = Svelte {};
+	for line in ["<script module>export * from './lib';</script>", "} from './lib';"] {
+		assert!(lang.line_may_reexport(line, "lib", "Barrel.svelte"));
+	}
+	assert!(!lang.line_may_reexport("import { item } from './lib';", "lib", "Barrel.svelte"));
+}

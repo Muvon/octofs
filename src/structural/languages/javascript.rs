@@ -170,8 +170,10 @@ impl Language for JavaScript {
 		// outline needs, and anonymous arrow functions have no name.
 		vec![
 			"function_declaration",
+			"generator_function_declaration",
 			"method_definition",
 			"arrow_function",
+			"generator_function",
 			"function_expression",
 			"class_declaration",
 		]
@@ -191,9 +193,12 @@ impl Language for JavaScript {
 
 	fn symbol_kind(&self, node: Node, _contents: &str) -> SymbolKind {
 		match node.kind() {
-			"function_declaration" | "method_definition" | "arrow_function" | "function_expression" => {
-				SymbolKind::Function
-			}
+			"function_declaration"
+			| "generator_function_declaration"
+			| "method_definition"
+			| "arrow_function"
+			| "function_expression"
+			| "generator_function" => SymbolKind::Function,
 			"class_declaration" => SymbolKind::Class,
 			_ => SymbolKind::Other,
 		}
@@ -208,7 +213,10 @@ impl Language for JavaScript {
 	}
 
 	fn extract_declaration_name(&self, node: Node, contents: &str) -> Option<String> {
-		if matches!(node.kind(), "arrow_function" | "function_expression") {
+		if matches!(
+			node.kind(),
+			"arrow_function" | "function_expression" | "generator_function"
+		) {
 			return function_value_name(node, contents);
 		}
 		super::extract_symbol_by_kinds(node, contents, &["identifier", "name"])

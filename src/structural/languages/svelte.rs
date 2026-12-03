@@ -57,6 +57,12 @@ impl Language for Svelte {
 		JavaScript {}.line_may_import(line, name)
 	}
 
+	// The export may share its line with the opening script tag.
+	fn line_may_reexport(&self, line: &str, name: &str, path: &str) -> bool {
+		line.split('>')
+			.any(|part| JavaScript {}.line_may_reexport(part, name, path))
+	}
+
 	// A script may be TypeScript, the stricter of the two.
 	fn line_may_inherit(&self, line: &str, name: &str) -> bool {
 		TypeScript {}.line_may_inherit(line, name)
