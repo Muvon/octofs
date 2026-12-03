@@ -6903,6 +6903,34 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn symbol_parity_workspace_counts_only_real_bindings_and_uses() {
+		let root = tempfile::tempdir().unwrap();
+		for (file, contents) in [
+			("a.cjs", "const {key: probe = fallback} = source;\nprobe();"),
+			("b.mts", "export function probe(): void {}\nprobe();"),
+			("c.cts", "export function probe(): void {}\nprobe();"),
+			("d.sh", "probe() { :; }\nprobe\necho probe"),
+			("e.cpp", "union probe { int x; };\nunion probe *p;"),
+			("other.js", "const {probe: local} = obj;"),
+		] {
+			fs::write(root.path().join(file), contents).await.unwrap();
+		}
+		for (relation, count) in [("definition", 1), ("references", 2)] {
+			let mut call = McpToolCall::test_call("symbol", json!({"name":"probe","relation":relation,"flags":"c"}));
+			call.workdir = root.path().to_owned();
+			let result = execute_symbol(&call).await.unwrap();
+			let mut expected: Vec<_> = ["a.cjs", "b.mts", "c.cts", "d.sh", "e.cpp"]
+				.iter()
+				.map(|file| format!("{file}\t{count}"))
+				.collect();
+			if relation == "references" {
+				expected.push("other.js\t1".to_string());
+			}
+			assert_eq!(result, expected.join("\n"), "{relation}");
+		}
+	}
+
+	#[tokio::test]
 	async fn symbol_count_and_files_only_flags() {
 		let src = "fn a() {}\nfn b() {}\n";
 		let file = create_test_rs_file(src).await;

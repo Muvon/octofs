@@ -64,6 +64,18 @@ impl Language for Go {
 		]
 	}
 
+	fn visit_binding_nodes(&self, node: Node, contents: &str, visit: &mut dyn FnMut(Node)) -> bool {
+		if !matches!(node.kind(), "var_spec" | "const_spec") {
+			return false;
+		}
+		for name in node.children_by_field_name("name", &mut node.walk()) {
+			if name.is_named() && name.utf8_text(contents.as_bytes()) != Ok("_") {
+				visit(name);
+			}
+		}
+		true
+	}
+
 	fn get_ts_language(&self) -> tree_sitter::Language {
 		tree_sitter_go::LANGUAGE.into()
 	}

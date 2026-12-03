@@ -148,6 +148,7 @@ fn function_and_variable_declarations_are_exported_by_name() {
 fn types_namespaces_and_macros_are_exported_by_name() {
 	for (source, kind, expected) in [
 		("class Widget { int w; };\n", "class_specifier", "Widget"),
+		("union Value { int x; };\n", "union_specifier", "Value"),
 		("namespace app { }\n", "namespace_definition", "app"),
 		("#define LIMIT 10\n", "preproc_def", "LIMIT"),
 	] {
@@ -641,4 +642,13 @@ fn each_way_to_build_an_object_reaches_the_class_through_the_graph() {
 			"{function}"
 		);
 	}
+}
+
+#[test]
+fn symbol_parity_union_outline_does_not_redeclare_a_type_at_its_uses() {
+	let src = "union Value { int x; };\nunion Value *p;\nunion Forward;\n";
+	let items = outline("a.h", src).unwrap();
+	assert_eq!(items.len(), 1);
+	assert_eq!((items[0].kind.as_str(), items[0].name.as_str()), ("union", "Value"));
+	assert!(imports_exports_of("union Value *p;", "union_specifier").1.is_empty());
 }

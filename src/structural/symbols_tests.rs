@@ -461,3 +461,132 @@ fn items_inside_a_brace_macro_are_declarations_at_their_file_lines() {
 		assert!(names.iter().any(|name| name == expected), "{expected} in {names:?}");
 	}
 }
+
+/// A definition and one use must survive both lookups, but only the binding is a definition.
+fn check_symbol_pair(label: &str, src: &str, name: &str, declaration: usize, usage: usize) {
+	let matcher = NameMatcher::new(name).unwrap();
+	let defs = find_definitions(label, src, &matcher).unwrap();
+	assert_eq!(
+		defs.iter().map(|h| h.line).collect::<Vec<_>>(),
+		[declaration],
+		"{label}: {name}"
+	);
+	let refs = find_references(label, src, &matcher).unwrap();
+	assert_eq!(
+		refs.iter().map(|h| (h.line, h.is_definition)).collect::<Vec<_>>(),
+		[(declaration, true), (usage, false)],
+		"{label}: {name}"
+	);
+}
+
+#[test]
+fn symbol_parity_across_code_grammars() {
+	for (ext, src, declaration, usage) in [
+		("rs", "fn probe() {}\nfn run(){ probe(); } // probe", 1, 2),
+		("py", "def probe(): pass\nprobe() # probe", 1, 2),
+		("js", "function probe() {}\nprobe('probe');", 1, 2),
+		("ts", "function probe() {}\nprobe(); // probe", 1, 2),
+		("tsx", "function probe() {}\nprobe(); // probe", 1, 2),
+		("svelte", "<script>function probe() {}\nprobe();</script>probe", 1, 2),
+		("go", "package a\nfunc probe() {}\nfunc run(){ probe() } // probe", 2, 3),
+		(
+			"java",
+			"class A { void probe() {}\nvoid run(){ probe(); } } // probe",
+			1,
+			2,
+		),
+		("rb", "def probe\nend\nprobe() # probe", 1, 3),
+		("lua", "function probe() end\nprobe() -- probe", 1, 2),
+		("swift", "func probe() {}\nprobe() // probe", 1, 2),
+		("php", "<?php function probe() {}\nprobe(); // probe", 1, 2),
+	] {
+		check_symbol_pair(&format!("f.{ext}"), src, "probe", declaration, usage);
+	}
+}
+
+#[test]
+fn symbol_parity_bash_only_command_words() {
+	check_symbol_pair(
+		"f.sh",
+		"my-probe() { :; }\nX=1 my-probe\necho my-probe 'my-probe' # my-probe\n",
+		"my-probe",
+		1,
+		2,
+	);
+}
+
+#[test]
+fn symbol_parity_cpp_declarators_and_unions() {
+	for label in ["f.c", "f.cpp"] {
+		check_symbol_pair(
+			label,
+			"int *probe(void) {return 0;}\nvoid run(){ probe(); }",
+			"probe",
+			1,
+			2,
+		);
+		let union = "union Probe { int x; };\nunion Probe *p;";
+		check_symbol_pair(label, union, "Probe", 1, 2);
+	}
+	check_symbol_pair("f.cpp", "int Owner::probe() {\nreturn probe(); }", "probe", 1, 2);
+}
+
+#[test]
+fn symbol_parity_js_binding_patterns() {
+	let src = "const {key: [first, {nested = fallback}], plain, ...rest} = source;\nuse(first, nested, plain, rest);";
+	for label in ["f.js", "f.ts", "f.tsx"] {
+		for name in ["first", "nested", "plain", "rest"] {
+			check_symbol_pair(label, src, name, 1, 2);
+		}
+		let all = find_definitions(label, src, &NameMatcher::new("*").unwrap()).unwrap();
+		assert_eq!(all.len(), 4, "{label}: wildcard counts each binding");
+		for name in ["key", "fallback", "source"] {
+			let m = NameMatcher::new(name).unwrap();
+			assert!(find_definitions(label, src, &m).unwrap().is_empty(), "{label}: {name}");
+			let refs = find_references(label, src, &m).unwrap();
+			assert_eq!(refs.len(), 1);
+			assert!(!refs[0].is_definition);
+		}
+	}
+}
+
+#[test]
+fn symbol_parity_go_repeated_bindings() {
+	for declaration in ["var first, probe int", "const first, probe = 1, 2"] {
+		let src = format!("package a\n{declaration}\nfunc run(){{ print(probe) }}");
+		check_symbol_pair("f.go", &src, "probe", 2, 3);
+	}
+}
+
+#[test]
+fn symbol_parity_elixir_recursive_use_is_not_a_definition() {
+	check_symbol_pair(
+		"f.ex",
+		"defmodule A do\n def probe(n) when n > 0 do\n probe(n-1) # probe\n end\nend",
+		"probe",
+		2,
+		3,
+	);
+}
+
+#[test]
+fn symbol_parity_module_extensions() {
+	for ext in ["cjs", "cts", "mts"] {
+		check_symbol_pair(&format!("f.{ext}"), "function probe() {}\nprobe();", "probe", 1, 2);
+	}
+}
+
+#[test]
+fn symbol_parity_bash_quotes_in_command_position_only() {
+	let src = r#"x(){ :; }
+'x'
+"x"
+echo "x" 'x'
+"${x}"
+"#;
+	let hits = find_references("a.sh", src, &NameMatcher::new("x").unwrap()).unwrap();
+	assert_eq!(
+		hits.iter().map(|h| (h.line, h.is_definition)).collect::<Vec<_>>(),
+		[(1, true), (2, false), (3, false)]
+	);
+}

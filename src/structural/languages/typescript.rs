@@ -60,7 +60,7 @@ impl Language for TypeScript {
 	}
 
 	fn extensions(&self) -> &'static [&'static str] {
-		&["ts"]
+		&["ts", "mts", "cts"]
 	}
 
 	fn container_kinds(&self) -> &'static [(&'static str, &'static str)] {
@@ -81,6 +81,10 @@ impl Language for TypeScript {
 			"module",
 			"variable_declarator",
 		]
+	}
+
+	fn visit_binding_nodes(&self, node: Node, contents: &str, visit: &mut dyn FnMut(Node)) -> bool {
+		JavaScript {}.visit_binding_nodes(node, contents, visit)
 	}
 
 	fn get_ts_language(&self) -> tree_sitter::Language {
@@ -333,6 +337,10 @@ impl Language for Tsx {
 
 	fn definition_kinds(&self) -> &'static [&'static str] {
 		TypeScript {}.definition_kinds()
+	}
+
+	fn visit_binding_nodes(&self, node: Node, contents: &str, visit: &mut dyn FnMut(Node)) -> bool {
+		JavaScript {}.visit_binding_nodes(node, contents, visit)
 	}
 
 	fn get_ts_language(&self) -> tree_sitter::Language {

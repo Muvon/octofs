@@ -18,6 +18,7 @@
 //! touches the filesystem or network.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use tree_sitter::{Node, Parser};
 
 use crate::structural::languages::{self, Language, ScriptBlock};
@@ -117,74 +118,85 @@ fn symbol_hits_by_language(
 	let Some((tree, declarations)) = parse_tree(lang.as_ref(), contents)? else {
 		return Ok(Vec::new());
 	};
-	let contents = declarations.as_ref();
-	if references {
-		Ok(reference_hits(lang.as_ref(), &tree, contents, matcher))
-	} else {
-		Ok(definition_hits(lang.as_ref(), &tree, contents, matcher))
+	Ok(tree_hits(lang.as_ref(), &tree, &declarations, matcher, references))
+}
+
+/// Some outline names are synthesized (e.g. Rust's `Trait for Type`) and
+/// have no single defining token. Never mark an unrelated child in their place.
+fn visit_definition_names(lang: &dyn Language, node: Node, contents: &str, visit: &mut dyn FnMut(&str, Option<Node>)) {
+	if lang.visit_binding_nodes(node, contents, &mut |site| {
+		if let Ok(name) = site.utf8_text(contents.as_bytes()) {
+			visit(name, Some(site));
+		}
+	}) {
+		return;
+	}
+	if let Some(name) = lang.extract_declaration_name(node, contents) {
+		let site = node
+			.child_by_field_name("name")
+			.filter(|site| site.utf8_text(contents.as_bytes()).ok() == Some(name.as_str()));
+		visit(&name, site);
 	}
 }
 
-fn definition_hits(
+fn tree_hits(
 	lang: &dyn Language,
 	tree: &tree_sitter::Tree,
 	contents: &str,
 	matcher: &NameMatcher,
+	references: bool,
 ) -> Vec<SymbolHit> {
 	let def_kinds = lang.definition_kinds();
 	let containers = lang.container_kinds();
 	let mut hits = Vec::new();
+	// Preorder visits declarations before their names: keep only matching sites
+	// until visited, never tag another occurrence just because it has the same text.
+	let mut pending_sites = HashSet::new();
 	for node in descendants(tree.root_node()) {
-		if !def_kinds.contains(&node.kind()) {
+		if def_kinds.contains(&node.kind()) {
+			visit_definition_names(lang, node, contents, &mut |name, site| {
+				if !matcher.matches(name) {
+					return;
+				}
+				if references {
+					if let Some(site) = site {
+						pending_sites.insert(site.id());
+					}
+				} else {
+					let start = node.start_position();
+					hits.push(SymbolHit {
+						line: start.row + 1,
+						line_count: node.end_position().row - start.row + 1,
+						column: start.column,
+						is_definition: true,
+						breadcrumb: breadcrumb_for(lang, node, contents, containers),
+					});
+				}
+			});
+		}
+		if !references {
 			continue;
 		}
-		// One source of truth with the outline: the same per-language
-		// declaration-name rules decide what a definition is called.
-		let Some(name) = lang.extract_declaration_name(node, contents) else {
-			continue;
-		};
-		if !matcher.matches(&name) {
-			continue;
-		}
-		let start = node.start_position();
-		let end = node.end_position();
-		hits.push(SymbolHit {
-			line: start.row + 1,
-			line_count: end.row - start.row + 1,
-			column: start.column,
-			is_definition: true,
-			breadcrumb: breadcrumb_for(lang, node, contents, containers),
-		});
-	}
-	hits
-}
-
-fn reference_hits(
-	lang: &dyn Language,
-	tree: &tree_sitter::Tree,
-	contents: &str,
-	matcher: &NameMatcher,
-) -> Vec<SymbolHit> {
-	let containers = lang.container_kinds();
-	let mut hits = Vec::new();
-	for node in descendants(tree.root_node()) {
-		// Identifier usages are named leaf tokens; interior nodes carry
-		// structure, not a name.
-		if !node.is_named() || node.child_count() > 0 || !is_identifier_kind(node.kind()) {
-			continue;
-		}
-		let Ok(text) = node.utf8_text(contents.as_bytes()) else {
-			continue;
-		};
-		if !matcher.matches(text) {
-			continue;
+		let is_definition = !pending_sites.is_empty() && pending_sites.remove(&node.id());
+		if !is_definition {
+			if !node.is_named() {
+				continue;
+			}
+			let name = if node.child_count() == 0 && is_identifier_kind(node.kind()) {
+				node.utf8_text(contents.as_bytes()).ok()
+			} else {
+				lang.extra_reference_name(node, contents)
+			};
+			if !name.is_some_and(|name| matcher.matches(name)) {
+				continue;
+			}
 		}
 		let start = node.start_position();
 		hits.push(SymbolHit {
 			line: start.row + 1,
 			line_count: 1,
 			column: start.column,
-			is_definition: lang.is_definition_name(node, text, contents),
+			is_definition,
 			breadcrumb: breadcrumb_for(lang, node, contents, containers),
 		});
 	}

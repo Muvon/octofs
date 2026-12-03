@@ -44,6 +44,28 @@ impl Language for Bash {
 		&["function_definition"]
 	}
 
+	fn extra_reference_name<'a>(&self, node: Node, contents: &'a str) -> Option<&'a str> {
+		if node.kind() != "command_name" {
+			return None;
+		}
+		let word = node.named_child(0)?;
+		let text = word.utf8_text(contents.as_bytes()).ok()?;
+		match word.kind() {
+			"word" => Some(text),
+			"raw_string" => text.strip_prefix('\'')?.strip_suffix('\''),
+			// Quotes alone do not change which command runs. Don't mistake an
+			// expansion or substitution for a statically named command.
+			"string"
+				if word
+					.named_children(&mut word.walk())
+					.all(|n| n.kind() == "string_content") =>
+			{
+				text.strip_prefix('"')?.strip_suffix('"')
+			}
+			_ => None,
+		}
+	}
+
 	fn get_ts_language(&self) -> tree_sitter::Language {
 		tree_sitter_bash::LANGUAGE.into()
 	}

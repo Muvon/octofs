@@ -257,16 +257,16 @@ pub(crate) trait Language: Send + Sync {
 		&[]
 	}
 
-	/// Whether the identifier `node` (with the text `text`) is the defining
-	/// name of a declaration: by default the `name` field of a definition.
-	fn is_definition_name(&self, node: Node, text: &str, contents: &str) -> bool {
-		let _ = (text, contents);
-		node.parent().is_some_and(|parent| {
-			self.definition_kinds().contains(&parent.kind())
-				&& parent
-					.child_by_field_name("name")
-					.is_some_and(|name| name.id() == node.id())
-		})
+	/// For declarations with nested or multiple bindings, visit the precise name
+	/// nodes in source order. True means the list is authoritative (even if empty).
+	/// Other declarations use the outline name and the grammar's direct name field.
+	fn visit_binding_nodes(&self, _node: Node, _contents: &str, _visit: &mut dyn FnMut(Node)) -> bool {
+		false
+	}
+
+	/// Usage tokens outside the common identifier/name kinds (e.g. a Bash command word).
+	fn extra_reference_name<'a>(&self, _node: Node, _contents: &'a str) -> Option<&'a str> {
+		None
 	}
 
 	/// Whether symbol navigation (definitions, references) has anything to

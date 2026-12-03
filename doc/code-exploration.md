@@ -50,7 +50,7 @@ grammar; a file with another extension fails with this list. Extensions:
 
 - Rust `rs`; Python `py`; Go `go`; Java `java`; PHP `php`; Ruby `rb`; Lua `lua`;
   Swift `swift`; Svelte `svelte`; JSON `json`; Markdown `md`, `markdown`.
-- JavaScript `js`, `mjs`, `jsx`; TypeScript `ts`; TSX `tsx`; Elixir `ex`, `exs`.
+- JavaScript `js`, `mjs`, `cjs`, `jsx`; TypeScript `ts`, `mts`, `cts`; TSX `tsx`; Elixir `ex`, `exs`.
 - Bash `sh`, `bash`; CSS `css`, `scss`, `sass`.
 - C and C++ sources `c`, `cc`, `cpp`, `cxx`, `c++`, `cppm`, `ixx`, `mxx`, `ccm`,
   `cxxm`; headers `h`, `hpp`, `hxx`, `hh`, `h++`, `ipp`, `tpp`, `inl`.

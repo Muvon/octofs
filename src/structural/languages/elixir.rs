@@ -236,15 +236,17 @@ impl Language for Elixir {
 		&["call"]
 	}
 
-	// Elixir has no `name` field: any enclosing declaration that names the
-	// identifier makes it a definition site.
-	fn is_definition_name(&self, node: Node, text: &str, contents: &str) -> bool {
-		let mut ancestor = node.parent();
-		while let Some(current) = ancestor {
-			if self.extract_declaration_name(current, contents).as_deref() == Some(text) {
-				return true;
+	fn visit_binding_nodes(&self, node: Node, contents: &str, visit: &mut dyn FnMut(Node)) -> bool {
+		let Some(macro_name) = call_macro_name(node, contents) else {
+			return false;
+		};
+		if FUNCTION_DEFINITION_MACROS.contains(&macro_name.as_str()) {
+			if let Some(head) = first_argument(node).and_then(definition_head_node) {
+				if matches!(head.kind(), "identifier" | "operator_identifier") {
+					visit(head);
+					return true;
+				}
 			}
-			ancestor = current.parent();
 		}
 		false
 	}
@@ -434,23 +436,23 @@ fn first_argument(node: Node) -> Option<Node> {
 }
 
 fn definition_head_name(node: Node, contents: &str) -> Option<String> {
+	let head = definition_head_node(node)?;
+	let text = node_text(head, contents)?;
+	if matches!(head.kind(), "identifier" | "operator_identifier") {
+		Some(text)
+	} else {
+		extract_call_target(&text, &CALLEE_SYNTAX)
+	}
+}
+
+fn definition_head_node(node: Node) -> Option<Node> {
 	// Iterative: a `def` head can nest arbitrarily deep (operator chains,
 	// nested calls), and the walk must not recurse.
 	let mut stack = vec![node];
 	while let Some(current) = stack.pop() {
 		match current.kind() {
-			"identifier" | "operator_identifier" => return node_text(current, contents),
-			"call" => {
-				// A call whose target is not a plain name has no head name —
-				// the recursive original returned None without scanning.
-				if let Some(name) = current
-					.child_by_field_name("target")
-					.and_then(|target| node_text(target, contents))
-					.and_then(|target| extract_call_target(&target, &CALLEE_SYNTAX))
-				{
-					return Some(name);
-				}
-			}
+			"identifier" | "operator_identifier" => return Some(current),
+			"call" => return current.child_by_field_name("target"),
 			"binary_operator" => {
 				// Only the left side names a `def` head (`a when b` → a).
 				if let Some(left) = current.child_by_field_name("left") {

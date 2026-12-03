@@ -67,7 +67,7 @@ impl Language for JavaScript {
 	}
 
 	fn extensions(&self) -> &'static [&'static str] {
-		&["js", "mjs", "jsx"]
+		&["js", "mjs", "jsx", "cjs"]
 	}
 
 	fn container_kinds(&self) -> &'static [(&'static str, &'static str)] {
@@ -82,6 +82,35 @@ impl Language for JavaScript {
 			"method_definition",
 			"variable_declarator",
 		]
+	}
+
+	fn visit_binding_nodes(&self, node: Node, _contents: &str, visit: &mut dyn FnMut(Node)) -> bool {
+		if node.kind() != "variable_declarator" {
+			return false;
+		}
+		let Some(root) = node.child_by_field_name("name") else {
+			return true;
+		};
+		// Follow binding positions, never object keys, computed expressions or defaults.
+		if root.kind() == "identifier" {
+			visit(root);
+			return true;
+		}
+		let mut stack = vec![root];
+		while let Some(binding) = stack.pop() {
+			match binding.kind() {
+				"identifier" | "shorthand_property_identifier_pattern" => visit(binding),
+				"pair_pattern" => stack.extend(binding.child_by_field_name("value")),
+				"assignment_pattern" | "object_assignment_pattern" => stack.extend(binding.child_by_field_name("left")),
+				"rest_pattern" | "array_pattern" | "object_pattern" => {
+					let start = stack.len();
+					stack.extend(binding.named_children(&mut binding.walk()));
+					stack[start..].reverse();
+				}
+				_ => {}
+			}
+		}
+		true
 	}
 
 	fn get_ts_language(&self) -> tree_sitter::Language {

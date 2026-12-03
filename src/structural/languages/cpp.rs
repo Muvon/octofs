@@ -72,10 +72,32 @@ impl Language for Cpp {
 			"function_definition",
 			"class_specifier",
 			"struct_specifier",
+			"union_specifier",
 			"enum_specifier",
 			"namespace_definition",
 			"type_definition",
 		]
+	}
+
+	fn visit_binding_nodes(&self, node: Node, _contents: &str, visit: &mut dyn FnMut(Node)) -> bool {
+		match node.kind() {
+			"function_definition" => {
+				if let Some(name) = node.child_by_field_name("declarator").and_then(declarator_name_node) {
+					visit(name);
+					return true;
+				}
+				false
+			}
+			"type_definition" => {
+				for declarator in node.children_by_field_name("declarator", &mut node.walk()) {
+					if let Some(name) = declarator_name_node(declarator) {
+						visit(name);
+					}
+				}
+				true
+			}
+			_ => false,
+		}
 	}
 
 	fn get_ts_language(&self) -> tree_sitter::Language {
@@ -130,11 +152,16 @@ impl Language for Cpp {
 		&["class", "struct", "enum", "union", "namespace"]
 	}
 
+	fn extract_declaration_kind(&self, node: Node, _contents: &str) -> Option<&'static str> {
+		(node.kind() == "union_specifier").then_some("union")
+	}
+
 	fn symbol_kind(&self, node: Node, _contents: &str) -> SymbolKind {
 		match node.kind() {
 			"function_definition" => SymbolKind::Function,
 			"class_specifier" => SymbolKind::Class,
 			"struct_specifier" => SymbolKind::Struct,
+			"union_specifier" => SymbolKind::Type,
 			"enum_specifier" => SymbolKind::Enum,
 			"namespace_definition" => SymbolKind::Module,
 			_ => SymbolKind::Other,
@@ -164,6 +191,7 @@ impl Language for Cpp {
 			"function_definition",
 			"class_specifier",
 			"struct_specifier",
+			"union_specifier",
 			"enum_specifier",
 			"namespace_definition",
 		]
@@ -172,6 +200,9 @@ impl Language for Cpp {
 	fn extract_declaration_name(&self, node: Node, contents: &str) -> Option<String> {
 		if node.kind() == "function_definition" {
 			let declarator = node.child_by_field_name("declarator")?;
+			if let Some(name) = declarator_name_node(declarator) {
+				return name.utf8_text(contents.as_bytes()).ok().map(str::to_owned);
+			}
 			let text = declarator.utf8_text(contents.as_bytes()).ok()?;
 			let callable = text.split('(').next().unwrap_or(text);
 			let name_part = callable.rsplit("::").next().unwrap_or(callable).trim();
@@ -192,8 +223,10 @@ impl Language for Cpp {
 		// Bodyless specifiers are type REFERENCES (`struct stat st;`) or forward
 		// declarations, not definitions — naming them would mint a bogus item
 		// at every usage site.
-		if matches!(node.kind(), "class_specifier" | "struct_specifier" | "enum_specifier")
-			&& node.child_by_field_name("body").is_none()
+		if matches!(
+			node.kind(),
+			"class_specifier" | "struct_specifier" | "union_specifier" | "enum_specifier"
+		) && node.child_by_field_name("body").is_none()
 		{
 			return None;
 		}
@@ -227,7 +260,12 @@ impl Language for Cpp {
 		enclosing_owner(
 			node,
 			contents,
-			&["class_specifier", "struct_specifier", "namespace_definition"],
+			&[
+				"class_specifier",
+				"struct_specifier",
+				"union_specifier",
+				"namespace_definition",
+			],
 		)
 	}
 
@@ -249,8 +287,8 @@ impl Language for Cpp {
 					exports.extend(variable_names(node, contents));
 				}
 			}
-			"class_specifier" | "struct_specifier" | "enum_specifier" => {
-				exports.extend(first_child_text(node, contents, &["type_identifier", "identifier"]));
+			"class_specifier" | "struct_specifier" | "union_specifier" | "enum_specifier" => {
+				exports.extend(self.extract_declaration_name(node, contents));
 			}
 			"namespace_definition" => {
 				exports.extend(first_child_text(
@@ -265,7 +303,7 @@ impl Language for Cpp {
 				for child in node.children(&mut cursor) {
 					let name = match child.kind() {
 						"function_definition" => function_name(child, contents),
-						"class_specifier" | "struct_specifier" => {
+						"class_specifier" | "struct_specifier" | "union_specifier" => {
 							first_child_text(child, contents, &["type_identifier", "identifier"])
 						}
 						_ => None,
@@ -427,11 +465,17 @@ fn resolve_local_include(header: &str, source_file: &str, registry: &FileRegistr
 /// init declarators. An out-of-line member definition nests its name under a
 /// `qualified_identifier`, which carries `name` rather than `declarator`.
 fn declarator_name<'a>(node: Node<'a>, contents: &'a str) -> Option<&'a str> {
-	let mut current = node;
+	declarator_name_node(node)?.utf8_text(contents.as_bytes()).ok()
+}
+
+fn declarator_name_node(mut current: Node) -> Option<Node> {
 	loop {
 		current = match current.kind() {
-			"identifier" | "field_identifier" => return current.utf8_text(contents.as_bytes()).ok(),
-			"qualified_identifier" => current.child_by_field_name("name")?,
+			"identifier" | "field_identifier" | "type_identifier" | "destructor_name" | "operator_name" => {
+				return Some(current)
+			}
+			"parenthesized_declarator" | "reference_declarator" => current.named_child(0)?,
+			"qualified_identifier" | "template_function" | "template_method" => current.child_by_field_name("name")?,
 			_ => current.child_by_field_name("declarator")?,
 		};
 	}
