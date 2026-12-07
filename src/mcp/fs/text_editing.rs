@@ -421,21 +421,21 @@ fn detect_indent(text: &str) -> &str {
 	""
 }
 
-/// Adjust indentation of `new_text` to match the actual indentation at the match site.
-/// `provided_old` is the old_text as given by the caller (may have wrong indent).
+/// Adjust indentation of `new_str` to match the actual indentation at the match site.
+/// `provided_old` is the old_str as given by the caller (may have wrong indent).
 /// `actual_old` is the actual text found in the file at the match location.
-fn adjust_indentation(new_text: &str, provided_old: &str, actual_old: &str) -> String {
+fn adjust_indentation(new_str: &str, provided_old: &str, actual_old: &str) -> String {
 	let provided_indent = detect_indent(provided_old);
 	let actual_indent = detect_indent(actual_old);
 
 	if provided_indent == actual_indent {
-		return new_text.to_string();
+		return new_str.to_string();
 	}
 
 	// Determine if we're using tabs or spaces from the actual file
 	let provided_len = provided_indent.len();
 
-	new_text
+	new_str
 		.lines()
 		.map(|line| {
 			if line.trim().is_empty() {
@@ -817,18 +817,18 @@ async fn apply_unique_replacement(
 	source: &PathSource,
 	original: &EditableContent,
 	content: &str,
-	old_text: &str,
-	new_text: &str,
+	old_str: &str,
+	new_str: &str,
 ) -> Result<String> {
 	let orig_lines: Vec<&str> = content.lines().collect();
-	let old_line_count = old_text.lines().count();
+	let old_line_count = old_str.lines().count();
 	// Find the 0-indexed start line of the match
-	let match_offset = content.find(old_text).unwrap_or(0);
+	let match_offset = content.find(old_str).unwrap_or(0);
 	let match_start = byte_offset_to_line(content, match_offset) - 1;
 
 	save_file_history(source).await?;
 	let mut edited = original.clone();
-	edited.replace_normalized_range(match_offset, match_offset + old_text.len(), new_text)?;
+	edited.replace_normalized_range(match_offset, match_offset + old_str.len(), new_str)?;
 	edited.preserve_trailing_newline();
 	let new_content = edited.normalized();
 	atomic_write(source, &edited.rendered()).await?;
@@ -840,25 +840,25 @@ async fn apply_unique_replacement(
 		&new_lines,
 		match_start,
 		old_line_count,
-		new_text.lines().count(),
+		new_str.lines().count(),
 		true,
 	))
 }
 
-/// Replace every occurrence of `old_text` and report where the replacements
+/// Replace every occurrence of `old_str` and report where the replacements
 /// landed (fresh line ids in the final file).
 async fn apply_replace_all(
 	source: &PathSource,
 	original: &EditableContent,
 	content: &str,
-	old_text: &str,
-	new_text: &str,
+	old_str: &str,
+	new_str: &str,
 ) -> Result<String> {
-	let positions = find_all_positions(content, old_text);
+	let positions = find_all_positions(content, old_str);
 	save_file_history(source).await?;
 	let mut edited = original.clone();
 	for &position in positions.iter().rev() {
-		edited.replace_normalized_range(position, position + old_text.len(), new_text)?;
+		edited.replace_normalized_range(position, position + old_str.len(), new_str)?;
 	}
 	edited.preserve_trailing_newline();
 	let new_content = edited.normalized();
@@ -868,7 +868,7 @@ async fn apply_replace_all(
 	let new_lines: Vec<&str> = new_content.lines().collect();
 	// Each occurrence shifts later ones by the length delta; map original offsets
 	// to final-file offsets to name the landing line of every replacement.
-	let delta = new_text.len() as i64 - old_text.len() as i64;
+	let delta = new_str.len() as i64 - old_str.len() as i64;
 	let sites: Vec<String> = positions
 		.iter()
 		.enumerate()
@@ -884,13 +884,13 @@ async fn apply_replace_all(
 		.collect();
 
 	let orig_lines: Vec<&str> = content.lines().collect();
-	let line_delta = new_text.matches('\n').count() as i64 - old_text.matches('\n').count() as i64;
+	let line_delta = new_str.matches('\n').count() as i64 - old_str.matches('\n').count() as i64;
 	let regions: Vec<(usize, i64)> = positions
 		.iter()
 		.map(|&pos| {
 			// Last line the match touches: a trailing newline belongs to that line,
 			// not the next one.
-			let end = pos + old_text.trim_end_matches('\n').len();
+			let end = pos + old_str.trim_end_matches('\n').len();
 			(byte_offset_to_line(content, end), line_delta)
 		})
 		.collect();
@@ -913,12 +913,7 @@ async fn apply_replace_all(
 // 2. Whitespace-normalized fuzzy match with indentation adjustment
 // 3. Rich diagnostics with closest candidates on failure
 // Matching and diffs stay in LF space; writes retain each untouched line's original ending.
-pub async fn str_replace_spec(
-	source: &PathSource,
-	old_text: &str,
-	new_text: &str,
-	replace_all: bool,
-) -> Result<String> {
+pub async fn str_replace_spec(source: &PathSource, old_str: &str, new_str: &str, replace_all: bool) -> Result<String> {
 	if !io_exists(source).await? {
 		bail!("File not found");
 	}
@@ -928,33 +923,33 @@ pub async fn str_replace_spec(
 	let _lock_guard = file_lock.lock().await;
 
 	// Read the file content. Content-addressed matching is its own staleness check:
-	// old_text either still matches uniquely or the error below explains why not.
+	// old_str either still matches uniquely or the error below explains why not.
 	let raw = io_read_to_string(source)
 		.await
 		.map_err(|e| anyhow!("Permission denied. Cannot read file: {}", e))?;
 
 	let original = EditableContent::from_raw(&raw);
 	let content = original.normalized();
-	let old_text = old_text.replace("\r\n", "\n");
-	let new_text = sanitize_incoming_content(new_text);
-	let old_text = old_text.as_str();
-	let new_text = new_text.as_str();
+	let old_str = old_str.replace("\r\n", "\n");
+	let new_str = sanitize_incoming_content(new_str);
+	let old_str = old_str.as_str();
+	let new_str = new_str.as_str();
 
 	// === Stage 1: Exact match ===
-	let occurrences = content.matches(old_text).count();
+	let occurrences = content.matches(old_str).count();
 
 	if replace_all && occurrences >= 1 {
-		return apply_replace_all(source, &original, &content, old_text, new_text).await;
+		return apply_replace_all(source, &original, &content, old_str, new_str).await;
 	}
 
 	if occurrences == 1 {
-		return apply_unique_replacement(source, &original, &content, old_text, new_text).await;
+		return apply_unique_replacement(source, &original, &content, old_str, new_str).await;
 	}
 
 	if occurrences > 1 {
 		// Multiple exact matches — show locations with line ids so the model can
 		// switch to `batch_edit` without another view.
-		let positions = find_all_positions(&content, old_text);
+		let positions = find_all_positions(&content, old_str);
 		let file_lines: Vec<&str> = content.lines().collect();
 		let locations: Vec<String> = positions
 			.iter()
@@ -966,34 +961,34 @@ pub async fn str_replace_spec(
 			.collect();
 
 		bail!(
-			"Found {} matches at:\n{}\nAdd context to make old_text unique, pass replace_all: true, or use batch_edit with one of these ids.",
+			"Found {} matches at:\n{}\nAdd context to make old_str unique, pass replace_all: true, or use batch_edit with one of these ids.",
 			occurrences,
 			locations.join("\n")
 		);
 	}
 
 	// === Stage 1.5: Escaped-literal recovery ===
-	// A double-escaped old_text (JSON "\\n" arriving as backslash-n) never matches.
+	// A double-escaped old_str (JSON "\\n" arriving as backslash-n) never matches.
 	// If interpreting the escapes yields a match, use it instead of bouncing an
-	// error back — new_text gets the same interpretation for consistency.
-	if old_text.contains("\\n") || old_text.contains("\\t") || old_text.contains("\\r") {
-		let un_old = unescape_literals(old_text);
-		if un_old != old_text {
+	// error back — new_str gets the same interpretation for consistency.
+	if old_str.contains("\\n") || old_str.contains("\\t") || old_str.contains("\\r") {
+		let un_old = unescape_literals(old_str);
+		if un_old != old_str {
 			let un_occurrences = content.matches(&un_old).count();
-			let un_new = sanitize_incoming_content(&unescape_literals(new_text));
+			let un_new = sanitize_incoming_content(&unescape_literals(new_str));
 			if replace_all && un_occurrences >= 1 {
-				crate::mcp::request_ctx::push_hint("Literal \\n/\\t in old_text were treated as real newlines/tabs.");
+				crate::mcp::request_ctx::push_hint("Literal \\n/\\t in old_str were treated as real newlines/tabs.");
 				return apply_replace_all(source, &original, &content, &un_old, &un_new).await;
 			}
 			if un_occurrences == 1 {
-				crate::mcp::request_ctx::push_hint("Literal \\n/\\t in old_text were treated as real newlines/tabs.");
+				crate::mcp::request_ctx::push_hint("Literal \\n/\\t in old_str were treated as real newlines/tabs.");
 				return apply_unique_replacement(source, &original, &content, &un_old, &un_new).await;
 			}
 		}
 	}
 
 	// === Stage 2: Whitespace-normalized fuzzy match ===
-	let norm_old = normalize_whitespace(old_text);
+	let norm_old = normalize_whitespace(old_str);
 	let norm_content = normalize_whitespace(&content);
 	let norm_occurrences = norm_content.matches(&norm_old).count();
 
@@ -1001,7 +996,7 @@ pub async fn str_replace_spec(
 		// Found exactly one whitespace-normalized match — map back to original content
 		// We need to find the actual text in the original content that corresponds
 		let content_lines: Vec<&str> = content.lines().collect();
-		let old_lines: Vec<&str> = old_text.lines().collect();
+		let old_lines: Vec<&str> = old_str.lines().collect();
 		let old_line_count = old_lines.len();
 
 		let mut match_start = None;
@@ -1023,7 +1018,7 @@ pub async fn str_replace_spec(
 
 		if let Some(start) = match_start {
 			let actual_old = content_lines[start..start + old_line_count].join("\n");
-			let adjusted_new = adjust_indentation(new_text, old_text, &actual_old);
+			let adjusted_new = adjust_indentation(new_str, old_str, &actual_old);
 			let match_offset = content.find(&actual_old).unwrap_or(0);
 
 			save_file_history(source).await?;
@@ -1049,11 +1044,11 @@ pub async fn str_replace_spec(
 		}
 	}
 
-	bail!("{}", replacement_diagnostic(&content, old_text));
+	bail!("{}", replacement_diagnostic(&content, old_str));
 }
 
-pub(crate) fn replacement_diagnostic(content: &str, old_text: &str) -> String {
-	let candidates = find_closest_matches(content, old_text, 3);
+pub(crate) fn replacement_diagnostic(content: &str, old_str: &str) -> String {
+	let candidates = find_closest_matches(content, old_str, 3);
 
 	let mut msg = String::from("No exact match found (pass raw text, no \\n/\\t escapes).\n");
 
@@ -1063,9 +1058,9 @@ pub(crate) fn replacement_diagnostic(content: &str, old_text: &str) -> String {
 		let diag_lines: Vec<&str> = content.lines().collect();
 
 		msg.push_str("Closest matches:\n");
-		let old_line_count = old_text.lines().count();
+		let old_line_count = old_str.lines().count();
 		for (i, (line_num, window, sim)) in candidates.iter().enumerate() {
-			let diagnosis = diagnose_mismatch(old_text, window);
+			let diagnosis = diagnose_mismatch(old_str, window);
 			let end_line = line_num + old_line_count - 1;
 			msg.push_str(&format!(
 				"\n  {}. {} .. {} ({:.0}% similar, {})\n",
@@ -1083,7 +1078,7 @@ pub(crate) fn replacement_diagnostic(content: &str, old_text: &str) -> String {
 				msg.push_str(&format!("     ... ({} more lines)\n", old_line_count - 3));
 			}
 		}
-		msg.push_str("\nFix old_text, or use batch_edit with these ids.");
+		msg.push_str("\nFix old_str, or use batch_edit with these ids.");
 	}
 
 	msg

@@ -532,16 +532,16 @@ by name and imports, not types. Limits, the in-memory index and one worked examp
 
 **Create file:**
 ```json
-{"command": "create", "path": "src/new.rs", "content": "pub fn new() {}"}
+{"command": "create", "path": "src/new.rs", "file_text": "pub fn new() {}"}
 ```
 
-**Replace string:** (`old_text` must match exactly once)
+**Replace string:** (`old_str` must match exactly once)
 ```json
 {
   "command": "str_replace",
   "path": "src/main.rs",
-  "old_text": "fn old()",
-  "new_text": "fn new()"
+  "old_str": "fn old()",
+  "new_str": "fn new()"
 }
 ```
 
@@ -550,8 +550,8 @@ by name and imports, not types. Limits, the in-memory index and one worked examp
 {
   "command": "str_replace",
   "path": "src/main.rs",
-  "old_text": "old_name",
-  "new_text": "new_name",
+  "old_str": "old_name",
+  "new_str": "new_name",
   "replace_all": true
 }
 ```
@@ -562,8 +562,8 @@ by name and imports, not types. Limits, the in-memory index and one worked examp
   "command": "str_replace",
   "path": "src/main.rs",
   "edits": [
-    {"old_text": "fn old()", "new_text": "fn new()"},
-    {"path": "src/lib.rs", "old_text": "old()", "new_text": "new()", "replace_all": true}
+    {"old_str": "fn old()", "new_str": "fn new()"},
+    {"path": "src/lib.rs", "old_str": "old()", "new_str": "new()", "replace_all": true}
   ]
 }
 ```

@@ -192,10 +192,10 @@ pub async fn execute_text_edit(call: &McpToolCall) -> Result<String> {
 					bail!("Missing or invalid 'path' parameter for create command");
 				}
 			};
-			let content = match call.parameters.get("content") {
+			let content = match call.parameters.get("file_text") {
 				Some(Value::String(txt)) => txt.clone(),
 				_ => {
-					bail!("Missing or invalid 'content' parameter for create command");
+					bail!("Missing or invalid 'file_text' parameter for create command");
 				}
 			};
 			let overwrite = call
@@ -220,16 +220,16 @@ pub async fn execute_text_edit(call: &McpToolCall) -> Result<String> {
 					bail!("Missing or invalid 'path' parameter for str_replace command");
 				}
 			};
-			let old_text = match call.parameters.get("old_text") {
+			let old_str = match call.parameters.get("old_str") {
 				Some(Value::String(s)) => s.clone(),
 				_ => {
-					bail!("Missing or invalid 'old_text' parameter");
+					bail!("Missing or invalid 'old_str' parameter");
 				}
 			};
-			let new_text = match call.parameters.get("new_text") {
+			let new_str = match call.parameters.get("new_str") {
 				Some(Value::String(s)) => s.clone(),
 				_ => {
-					bail!("Missing or invalid 'new_text' parameter");
+					bail!("Missing or invalid 'new_str' parameter");
 				}
 			};
 			let replace_all = call
@@ -238,7 +238,7 @@ pub async fn execute_text_edit(call: &McpToolCall) -> Result<String> {
 				.and_then(|v| v.as_bool())
 				.unwrap_or(false);
 			let source = resolve_path_source(&path, &call.workdir);
-			text_editing::str_replace_spec(&source, &old_text, &new_text, replace_all).await
+			text_editing::str_replace_spec(&source, &old_str, &new_str, replace_all).await
 		}
 		"undo_edit" => {
 			let path = match call.parameters.get("path") {
@@ -267,9 +267,9 @@ pub async fn execute_text_edit(call: &McpToolCall) -> Result<String> {
 /// revision the caller did not name.
 fn infer_text_edit_command(call: &McpToolCall) -> Result<&'static str> {
 	let given = |name: &str| call.parameters.get(name).is_some_and(|v| !v.is_null());
-	if given("edits") || given("old_text") {
+	if given("edits") || given("old_str") {
 		Ok("str_replace")
-	} else if given("content") {
+	} else if given("file_text") {
 		Ok("create")
 	} else {
 		bail!("Missing `command`: one of create, str_replace, delete, undo_edit.")

@@ -32,8 +32,8 @@ use std::collections::BTreeMap;
 #[serde(deny_unknown_fields)]
 struct Edit {
 	path: Option<String>,
-	old_text: String,
-	new_text: String,
+	old_str: String,
+	new_str: String,
 	#[serde(default)]
 	replace_all: bool,
 }
@@ -50,9 +50,9 @@ struct File {
 }
 
 pub(super) async fn execute_edits(call: &McpToolCall) -> Result<String> {
-	for field in ["old_text", "new_text", "replace_all"] {
+	for field in ["old_str", "new_str", "replace_all"] {
 		if call.parameters.get(field).is_some_and(|v| !v.is_null()) {
-			bail!("Use edits or single old_text/new_text, not both");
+			bail!("Use edits or single old_str/new_str, not both");
 		}
 	}
 	let values = call.parameters["edits"].as_array().context("edits must be an array")?;
@@ -184,13 +184,13 @@ async fn commit(files: BTreeMap<String, File>) -> Result<()> {
 }
 
 fn replace(raw: &str, edit: &Edit) -> Result<String> {
-	if edit.old_text.is_empty() {
-		bail!("old_text must not be empty");
+	if edit.old_str.is_empty() {
+		bail!("old_str must not be empty");
 	}
 	let mut content = EditableContent::from_raw(raw);
 	let normalized = content.normalized();
-	let old = edit.old_text.replace("\r\n", "\n");
-	let new = sanitize_incoming_content(&edit.new_text);
+	let old = edit.old_str.replace("\r\n", "\n");
+	let new = sanitize_incoming_content(&edit.new_str);
 	let positions: Vec<usize> = normalized.match_indices(&old).map(|(i, _)| i).collect();
 	if positions.is_empty() {
 		bail!("{}", replacement_diagnostic(&normalized, &old));
@@ -202,7 +202,7 @@ fn replace(raw: &str, edit: &Edit) -> Result<String> {
 			.map(|&offset| line_id_at(&lines, normalized[..offset].bytes().filter(|&b| b == b'\n').count() + 1))
 			.collect();
 		bail!(
-			"Found {} matches at: {}. Add context to make old_text unique or set replace_all: true.",
+			"Found {} matches at: {}. Add context to make old_str unique or set replace_all: true.",
 			positions.len(),
 			ids.join(", ")
 		);

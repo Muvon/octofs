@@ -181,11 +181,11 @@ A multi-command tool (`command` + operands):
 
 - **create** — new file; fails if it exists unless `overwrite: true` is passed (`undo_edit` then restores the old content). Parent directories are made.
 - **str_replace** — raw file text (real newlines, no `N:hh` prefixes);
-  `old_text` must match exactly once, or set `replace_all: true`. Multiple
+  `old_str` must match exactly once, or set `replace_all: true`. Multiple
   matches return an error listing their line ids, no match the closest matches, for `batch_edit`.
   Matching is progressive (fuzzy-anchored) and happens in LF space; the file's
   dominant line ending is recorded and CRLF is restored on write. Several
-  replacements can be given as `edits` (`path?`, `old_text`, `new_text`,
+  replacements can be given as `edits` (`path?`, `old_str`, `new_str`,
   `replace_all?`): they apply in order, atomically across files, and each `path`
   defaults to the call's `path`.
 - **delete** — remove a file (not a directory).

@@ -227,8 +227,8 @@ async fn own_edits_keep_the_cache_current_but_unseen_changes_invalidate_it() {
 			json!({
 				"command": "str_replace",
 				"path": file.to_string_lossy(),
-				"old_text": old,
-				"new_text": new
+				"old_str": old,
+				"new_str": new
 			}),
 		)
 	};

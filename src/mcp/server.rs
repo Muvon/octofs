@@ -712,11 +712,11 @@ impl OctofsServer {
 			idempotent_hint = false,
 			open_world_hint = false
 		),
-		description = "str_replace: edits example: {\"command\":\"str_replace\",\"edits\":[{\"path\":\"a.txt\",\"old_text\":\"one\",\"new_text\":\"two\"}]}. \
-			Replacements [{path?, old_text, new_text, replace_all?}] apply in order, atomically \
+		description = "str_replace: edits example: {\"command\":\"str_replace\",\"edits\":[{\"path\":\"a.txt\",\"old_str\":\"one\",\"new_str\":\"two\"}]}. \
+			Replacements [{path?, old_str, new_str, replace_all?}] apply in order, atomically \
 			across files; each path defaults to the call's path. A single replacement can instead use \
-			path, old_text, new_text, and optional replace_all at the call level. Text is raw file text \
-			(real newlines, no `N:hh` prefixes); old_text must match exactly once, or set replace_all: \
+			path, old_str, new_str, and optional replace_all at the call level. Text is raw file text \
+			(real newlines, no `N:hh` prefixes); old_str must match exactly once, or set replace_all: \
 			true. On multiple matches the error lists their line ids; on none it lists the closest \
 			matches, for batch_edit. create: new file — fails if it exists unless overwrite: true; parent directories are \
 			made. delete: remove a file (not a directory). undo_edit: revert the last edit to path (10 \
@@ -1429,8 +1429,8 @@ fn edit_anchor_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
 pub struct TextReplacement {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub path: Option<String>,
-	pub old_text: String,
-	pub new_text: String,
+	pub old_str: String,
+	pub new_str: String,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub replace_all: Option<bool>,
 }
@@ -1446,28 +1446,28 @@ pub enum TextEditCommand {
 
 #[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
 pub struct TextEditParams {
-	/// Ordered exact replacements; each old_text must match once unless replace_all.
+	/// Ordered exact replacements; each old_str must match once unless replace_all.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub edits: Option<Vec<TextReplacement>>,
-	/// Operation. Default: `str_replace` when `old_text` or `edits` is given, `create` when only
-	/// `content` is given.
+	/// Operation. Default: `str_replace` when `old_str` or `edits` is given, `create` when only
+	/// `file_text` is given.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub command: Option<TextEditCommand>,
 	/// File path (ssh://user@host:port/path for remote).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub path: Option<String>,
-	/// Content for `create`.
+	/// File content for `create`.
 	#[serde(default)]
-	pub content: Option<String>,
+	pub file_text: Option<String>,
 	/// `create`: replace the file when it already exists. Default: false.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub overwrite: Option<bool>,
 	/// `str_replace`: exact text to find (single edit).
 	#[serde(default)]
-	pub old_text: Option<String>,
+	pub old_str: Option<String>,
 	/// `str_replace`: replacement text (single edit).
 	#[serde(default)]
-	pub new_text: Option<String>,
+	pub new_str: Option<String>,
 	/// `str_replace`: replace every occurrence (rename-style). Default: false.
 	#[serde(default)]
 	pub replace_all: Option<bool>,

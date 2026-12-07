@@ -1189,8 +1189,8 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn test_str_replace_crlf_multiline_old_text() {
-		// Regression: a multi-line old_text with \n endings on a CRLF file used to
+	async fn test_str_replace_crlf_multiline_old_str() {
+		// Regression: a multi-line old_str with \n endings on a CRLF file used to
 		// fuzzy-"match", write the file back unchanged, and report success.
 		test_str_replace(
 			"line 1\r\nline 2\r\nline 3\r\nline 4\r\n",
@@ -1258,7 +1258,7 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn test_str_replace_strips_final_cr_from_new_text() {
+	async fn test_str_replace_strips_final_cr_from_new_str() {
 		test_str_replace("alpha\nbeta\ngamma\n", "beta", "BETA\r", "alpha\nBETA\ngamma\n").await;
 	}
 
@@ -1298,7 +1298,7 @@ mod tests {
 
 	#[tokio::test]
 	async fn test_str_replace_escaped_literal_recovery() {
-		// old_text arrives double-escaped (literal backslash-n); the unescaped form
+		// old_str arrives double-escaped (literal backslash-n); the unescaped form
 		// matches uniquely and is applied instead of erroring.
 		let temp_file = create_test_file("alpha\nbeta\ngamma\n").await;
 
@@ -4606,10 +4606,10 @@ mod tests {
 
 	#[tokio::test]
 	async fn test_str_replace_fuzzy_whitespace_match() {
-		// Extra spaces in old_text should still match via fuzzy fallback
+		// Extra spaces in old_str should still match via fuzzy fallback
 		let temp_file = create_test_file("fn hello() {\n    let x = 1;\n}").await;
 
-		// Use old_text with different whitespace (tabs instead of spaces)
+		// Use old_str with different whitespace (tabs instead of spaces)
 		crate::mcp::fs::text_editing::str_replace_spec(
 			&PathSource::from(temp_file.path()),
 			"fn hello() {\n\tlet x = 1;\n}",
@@ -4625,10 +4625,10 @@ mod tests {
 
 	#[tokio::test]
 	async fn test_str_replace_fuzzy_indentation_adjustment() {
-		// old_text has no indentation, file content has 4-space indentation
+		// old_str has no indentation, file content has 4-space indentation
 		let temp_file = create_test_file("class Foo {\n    def bar():\n        pass\n}").await;
 
-		// Match with no indentation - fuzzy should find it and adjust new_text indentation
+		// Match with no indentation - fuzzy should find it and adjust new_str indentation
 		crate::mcp::fs::text_editing::str_replace_spec(
 			&PathSource::from(temp_file.path()),
 			"def bar():\n    pass",
@@ -5386,11 +5386,11 @@ mod tests {
 			async move { crate::mcp::fs::core::execute_text_edit(&call).await }
 		};
 
-		edit(json!({ "command": "create", "path": path, "content": "first\n" }))
+		edit(json!({ "command": "create", "path": path, "file_text": "first\n" }))
 			.await
 			.unwrap();
 
-		let refused = edit(json!({ "command": "create", "path": path, "content": "second\n" }))
+		let refused = edit(json!({ "command": "create", "path": path, "file_text": "second\n" }))
 			.await
 			.unwrap_err()
 			.to_string();
@@ -5400,7 +5400,7 @@ mod tests {
 		let replaced = edit(json!({
 			"command": "create",
 			"path": path,
-			"content": "second\n",
+			"file_text": "second\n",
 			"overwrite": true
 		}))
 		.await
@@ -5413,7 +5413,7 @@ mod tests {
 
 		// On a path that does not exist yet, overwrite is a plain create.
 		let fresh = temp_dir.path().join("fresh.txt").to_string_lossy().to_string();
-		edit(json!({ "command": "create", "path": fresh, "content": "x", "overwrite": true }))
+		edit(json!({ "command": "create", "path": fresh, "file_text": "x", "overwrite": true }))
 			.await
 			.unwrap();
 		assert_eq!(fs::read_to_string(&fresh).await.unwrap(), "x");
@@ -5422,7 +5422,7 @@ mod tests {
 		let not_a_file = edit(json!({
 			"command": "create",
 			"path": directory,
-			"content": "x",
+			"file_text": "x",
 			"overwrite": true
 		}))
 		.await
@@ -6350,7 +6350,7 @@ mod tests {
 				json!({
 					"command": "create",
 					"path": file_path,
-					"content": "line one\nline two\nline three\n"
+					"file_text": "line one\nline two\nline three\n"
 				}),
 			);
 			let result = crate::mcp::fs::core::execute_text_edit(&call).await;
@@ -6386,7 +6386,7 @@ mod tests {
 				json!({
 					"command": "create",
 					"path": file_path,
-					"content": "alpha\nbeta\ngamma\n"
+					"file_text": "alpha\nbeta\ngamma\n"
 				}),
 			);
 			crate::mcp::fs::core::execute_text_edit(&call).await.unwrap();
@@ -6423,7 +6423,7 @@ mod tests {
 				json!({
 					"command": "create",
 					"path": file_path,
-					"content": remote_content
+					"file_text": remote_content
 				}),
 			);
 			crate::mcp::fs::core::execute_text_edit(&call).await.unwrap();
@@ -6474,7 +6474,7 @@ mod tests {
 					json!({
 						"command": "create",
 						"path": path,
-						"content": "test\n"
+						"file_text": "test\n"
 					}),
 				);
 				crate::mcp::fs::core::execute_text_edit(&call).await.unwrap();
@@ -6517,7 +6517,7 @@ mod tests {
 					json!({
 						"command": "create",
 						"path": path,
-						"content": content
+						"file_text": content
 					}),
 				);
 				crate::mcp::fs::core::execute_text_edit(&call).await.unwrap();
@@ -6583,7 +6583,7 @@ mod tests {
 				json!({
 					"command": "create",
 					"path": file_path,
-					"content": "original\n"
+					"file_text": "original\n"
 				}),
 			);
 			crate::mcp::fs::core::execute_text_edit(&call).await.unwrap();

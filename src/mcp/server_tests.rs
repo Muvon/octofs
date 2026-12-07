@@ -565,7 +565,7 @@ async fn launch_hints_reach_the_task_result() {
 	let create = client
 		.call_tool(
 			CallToolRequestParams::new("text_edit").with_arguments(
-				json!({ "command": "create", "path": "hinted.txt", "content": "alpha   beta\n" })
+				json!({ "command": "create", "path": "hinted.txt", "file_text": "alpha   beta\n" })
 					.as_object()
 					.unwrap()
 					.clone(),
@@ -574,14 +574,14 @@ async fn launch_hints_reach_the_task_result() {
 		.await
 		.expect("create");
 	assert_ne!(create.is_error, Some(true), "{:?}", create.content);
-	// The single-space old_text misses the file's run of spaces exactly, so the
+	// The single-space old_str misses the file's run of spaces exactly, so the
 	// edit lands through the whitespace-normalized match and raises a hint; the
 	// check outlives the foreground window, so the call is handed over as a task.
 	let edit = json!({
 		"command": "str_replace",
 		"path": "hinted.txt",
-		"old_text": "alpha beta",
-		"new_text": "alpha gamma",
+		"old_str": "alpha beta",
+		"new_str": "alpha gamma",
 		"check": two_second_command(),
 	});
 	let params = CallToolRequestParams::new("text_edit").with_arguments(edit.as_object().unwrap().clone());
@@ -766,7 +766,7 @@ async fn tool_handlers_text_edit_batch_edit_copy_from_round_trip() {
 		json!({
 			"command": "create",
 			"path": "wrapper.txt",
-			"content": "alpha\nbeta\n"
+			"file_text": "alpha\nbeta\n"
 		})
 		.as_object()
 		.unwrap()
@@ -887,7 +887,7 @@ async fn view_reads_several_files_in_one_call() {
 	for (path, content) in [("several_a.txt", "a1\na2\n"), ("several_b.txt", "b1\nb2\n")] {
 		let created = call(
 			"text_edit",
-			json!({ "command": "create", "path": path, "content": content }),
+			json!({ "command": "create", "path": path, "file_text": content }),
 		)
 		.await
 		.expect("text_edit create");
@@ -1044,13 +1044,13 @@ async fn edit_check_runs_after_a_written_edit_only() {
 
 	call(
 		"text_edit",
-		json!({ "command": "create", "path": "checked.txt", "content": "one\n" }),
+		json!({ "command": "create", "path": "checked.txt", "file_text": "one\n" }),
 	)
 	.await
 	.expect("create");
 	let edited = call(
 		"text_edit",
-		json!({ "command": "str_replace", "path": "checked.txt", "old_text": "one", "new_text": "one\ntwo", "check": "wc -l checked.txt" }),
+		json!({ "command": "str_replace", "path": "checked.txt", "old_str": "one", "new_str": "one\ntwo", "check": "wc -l checked.txt" }),
 	)
 	.await
 	.expect("edit with check");
@@ -1063,7 +1063,7 @@ async fn edit_check_runs_after_a_written_edit_only() {
 
 	let red = call(
 		"text_edit",
-		json!({ "command": "str_replace", "path": "checked.txt", "old_text": "two", "new_text": "three", "check": "false" }),
+		json!({ "command": "str_replace", "path": "checked.txt", "old_str": "two", "new_str": "three", "check": "false" }),
 	)
 	.await
 	.expect("edit with failing check");
@@ -1606,7 +1606,7 @@ async fn edit_with_check_is_refused_when_shell_is_not_granted() {
 	let denied = || shell_context(peer, Some(json!(false)));
 
 	let text_edit: super::TextEditParams = serde_json::from_value(
-		json!({ "command": "str_replace", "path": "f.txt", "old_text": "one", "new_text": "two", "check": "true" }),
+		json!({ "command": "str_replace", "path": "f.txt", "old_str": "one", "new_str": "two", "check": "true" }),
 	)
 	.expect("text_edit params");
 	let error = server
@@ -1657,14 +1657,17 @@ async fn text_edit_infers_a_missing_command() {
 		client.call_tool(CallToolRequestParams::new(tool).with_arguments(arguments.as_object().unwrap().clone()))
 	};
 
-	let created = call("text_edit", json!({ "path": "inferred.txt", "content": "one\ntwo\n" }))
-		.await
-		.expect("create without command");
+	let created = call(
+		"text_edit",
+		json!({ "path": "inferred.txt", "file_text": "one\ntwo\n" }),
+	)
+	.await
+	.expect("create without command");
 	assert_ne!(created.is_error, Some(true), "{:?}", created.content);
 
 	let replaced = call(
 		"text_edit",
-		json!({ "path": "inferred.txt", "old_text": "one", "new_text": "uno" }),
+		json!({ "path": "inferred.txt", "old_str": "one", "new_str": "uno" }),
 	)
 	.await
 	.expect("single replacement without command");
@@ -1672,7 +1675,7 @@ async fn text_edit_infers_a_missing_command() {
 
 	let batched = call(
 		"text_edit",
-		json!({ "edits": [{ "path": "inferred.txt", "old_text": "two", "new_text": "dos" }] }),
+		json!({ "edits": [{ "path": "inferred.txt", "old_str": "two", "new_str": "dos" }] }),
 	)
 	.await
 	.expect("edits without command");
@@ -1686,7 +1689,7 @@ async fn text_edit_infers_a_missing_command() {
 
 	let explicit = call(
 		"text_edit",
-		json!({ "command": "str_replace", "path": "inferred.txt", "old_text": "uno", "new_text": "eins" }),
+		json!({ "command": "str_replace", "path": "inferred.txt", "old_str": "uno", "new_str": "eins" }),
 	)
 	.await
 	.expect("explicit command");

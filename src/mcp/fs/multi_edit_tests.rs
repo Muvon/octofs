@@ -41,9 +41,9 @@ async fn ordered_edits_share_defaults_and_one_undo_per_file() {
 	let result = run(
 		&root,
 		json!({"command":"str_replace", "path":"a", "edits":[
-			{"old_text":"alpha", "new_text":"first"},
-			{"old_text":"first", "new_text":"last\nextra"},
-			{"path":"b", "old_text":"gamma", "new_text":"delta"}
+			{"old_str":"alpha", "new_str":"first"},
+			{"old_str":"first", "new_str":"last\nextra"},
+			{"path":"b", "old_str":"gamma", "new_str":"delta"}
 		]}),
 	)
 	.await
@@ -66,7 +66,7 @@ async fn exact_once_and_replace_all_are_checked_against_staged_content() {
 	let error = run(
 		&root,
 		json!({"command":"str_replace", "path":"a", "edits":[
-			{"old_text":"one", "new_text":"two"}
+			{"old_str":"one", "new_str":"two"}
 		]}),
 	)
 	.await
@@ -76,8 +76,8 @@ async fn exact_once_and_replace_all_are_checked_against_staged_content() {
 	run(
 		&root,
 		json!({"command":"str_replace", "path":"a", "edits":[
-			{"old_text":"one", "new_text":"two", "replace_all":true},
-			{"old_text":"two two", "new_text":"done"}
+			{"old_str":"one", "new_str":"two", "replace_all":true},
+			{"old_str":"two two", "new_str":"done"}
 		]}),
 	)
 	.await
@@ -93,8 +93,8 @@ async fn failed_later_edit_leaves_all_files_history_and_cache_unchanged() {
 	let error = run(
 		&root,
 		json!({"command":"str_replace", "edits":[
-			{"path":"a", "old_text":"alpha", "new_text":"changed"},
-			{"path":"b", "old_text":"beta\nmissing", "new_text":"no"}
+			{"path":"a", "old_str":"alpha", "new_str":"changed"},
+			{"path":"b", "old_str":"beta\nmissing", "new_str":"no"}
 		]}),
 	)
 	.await
@@ -106,8 +106,8 @@ async fn failed_later_edit_leaves_all_files_history_and_cache_unchanged() {
 	let error = run(
 		&root,
 		json!({"command":"str_replace", "path":"b", "edits":[
-			{"old_text":" beta", "new_text":"no"},
-			{"old_text":" beta", "new_text":"no"}
+			{"old_str":" beta", "new_str":"no"},
+			{"old_str":" beta", "new_str":"no"}
 		]}),
 	)
 	.await
@@ -116,7 +116,7 @@ async fn failed_later_edit_leaves_all_files_history_and_cache_unchanged() {
 	let error = run(
 		&root,
 		json!({"command":"str_replace", "path":"b", "edits":[
-			{"old_text":"    beta", "new_text":"no"}
+			{"old_str":"    beta", "new_str":"no"}
 		]}),
 	)
 	.await
@@ -132,8 +132,8 @@ async fn malformed_edits_fail_before_any_write() {
 	for edits in [
 		json!([]),
 		json!({}),
-		json!([{"old_text":"", "new_text":"x"}]),
-		json!([{"old_text":"alpha", "new_text":"x", "replace_all":"true"}]),
+		json!([{"old_str":"", "new_str":"x"}]),
+		json!([{"old_str":"alpha", "new_str":"x", "replace_all":"true"}]),
 	] {
 		assert!(run(&root, json!({"command":"str_replace", "path":"a", "edits":edits}))
 			.await
@@ -153,8 +153,8 @@ async fn commit_io_failure_restores_previously_written_files() {
 	assert!(run(
 		&root,
 		json!({"command":"str_replace", "edits":[
-			{"path":"a", "old_text":"original", "new_text":"changed"},
-			{"path":"z", "old_text":"original z", "new_text":"changed z"}
+			{"path":"a", "old_str":"original", "new_str":"changed"},
+			{"path":"z", "old_str":"original z", "new_str":"changed z"}
 		]})
 	)
 	.await
@@ -171,8 +171,8 @@ async fn missing_file_fails_before_any_write() {
 	let error = run(
 		&root,
 		json!({"command":"str_replace", "edits":[
-			{"path":"a", "old_text":"alpha", "new_text":"changed"},
-			{"path":"missing", "old_text":"x", "new_text":"y"}
+			{"path":"a", "old_str":"alpha", "new_str":"changed"},
+			{"path":"missing", "old_str":"x", "new_str":"y"}
 		]}),
 	)
 	.await
@@ -197,12 +197,12 @@ async fn overlapping_calls_lock_in_one_order_and_keep_complete_transactions() {
 	write(&root, "a", "one\n").await;
 	write(&root, "b", "one\n").await;
 	let first = json!({"command":"str_replace", "edits":[
-		{"path":"a", "old_text":"one", "new_text":"two"},
-		{"path":"b", "old_text":"one", "new_text":"two"}
+		{"path":"a", "old_str":"one", "new_str":"two"},
+		{"path":"b", "old_str":"one", "new_str":"two"}
 	]});
 	let second = json!({"command":"str_replace", "edits":[
-		{"path":"b", "old_text":"one", "new_text":"three"},
-		{"path":"./a", "old_text":"one", "new_text":"three"}
+		{"path":"b", "old_str":"one", "new_str":"three"},
+		{"path":"./a", "old_str":"one", "new_str":"three"}
 	]});
 	let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
 		tokio::join!(run(&root, first), run(&root, second))
@@ -224,7 +224,7 @@ async fn successful_multi_edit_updates_the_view_cache() {
 		run(
 			&root,
 			json!({"command":"str_replace", "path":"a", "edits":[
-				{"old_text":"one", "new_text":"two"}
+				{"old_str":"one", "new_str":"two"}
 			]}),
 		)
 		.await
