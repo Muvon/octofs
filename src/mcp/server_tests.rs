@@ -1516,7 +1516,7 @@ async fn text_edit_lists_edits_first_and_has_no_apply_patch() {
 		.expect("complete example")
 		.0;
 	let args: super::TextEditParams = serde_json::from_str(example).expect("callable example");
-	assert!(matches!(args.command, super::TextEditCommand::StrReplace));
+	assert!(matches!(args.command, Some(super::TextEditCommand::StrReplace)));
 	assert_eq!(args.edits.unwrap().len(), 1);
 	assert!(!description.contains("apply_patch"));
 }
@@ -1645,5 +1645,96 @@ async fn a_view_call_with_the_moved_symbol_parameter_or_flag_is_rejected_after_r
 		};
 		let error = crate::mcp::fs::execute_view(&call).await.expect_err("rejected");
 		assert!(error.to_string().contains("`symbol` tool"), "{error}");
+	}
+}
+
+/// `text_edit` without `command` infers `str_replace` or `create` from the other
+/// parameters; `delete` and `undo_edit` are never inferred.
+#[tokio::test(flavor = "multi_thread")]
+async fn text_edit_infers_a_missing_command() {
+	let (client, _server_task, _unsolicited) = connect().await;
+	let call = |tool: &'static str, arguments: serde_json::Value| {
+		client.call_tool(CallToolRequestParams::new(tool).with_arguments(arguments.as_object().unwrap().clone()))
+	};
+
+	let created = call("text_edit", json!({ "path": "inferred.txt", "content": "one\ntwo\n" }))
+		.await
+		.expect("create without command");
+	assert_ne!(created.is_error, Some(true), "{:?}", created.content);
+
+	let replaced = call(
+		"text_edit",
+		json!({ "path": "inferred.txt", "old_text": "one", "new_text": "uno" }),
+	)
+	.await
+	.expect("single replacement without command");
+	assert_ne!(replaced.is_error, Some(true), "{:?}", replaced.content);
+
+	let batched = call(
+		"text_edit",
+		json!({ "edits": [{ "path": "inferred.txt", "old_text": "two", "new_text": "dos" }] }),
+	)
+	.await
+	.expect("edits without command");
+	assert_ne!(batched.is_error, Some(true), "{:?}", batched.content);
+
+	let viewed = call("view", json!({ "path": "inferred.txt", "full": true }))
+		.await
+		.expect("view");
+	let text = result_text(&viewed);
+	assert!(text.contains("uno") && text.contains("dos"), "{text}");
+
+	let explicit = call(
+		"text_edit",
+		json!({ "command": "str_replace", "path": "inferred.txt", "old_text": "uno", "new_text": "eins" }),
+	)
+	.await
+	.expect("explicit command");
+	assert_ne!(explicit.is_error, Some(true), "{:?}", explicit.content);
+
+	let bare = call("text_edit", json!({ "path": "inferred.txt" }))
+		.await
+		.expect("bare path");
+	assert_eq!(bare.is_error, Some(true));
+	assert!(
+		result_text(&bare).contains("Missing `command`: one of create, str_replace, delete, undo_edit."),
+		"{:?}",
+		bare.content
+	);
+
+	let tools = client.list_tools(None).await.unwrap();
+	let schema = &tools.tools.iter().find(|t| t.name == "text_edit").unwrap().input_schema;
+	let required = schema
+		.get("required")
+		.and_then(|r| r.as_array())
+		.cloned()
+		.unwrap_or_default();
+	assert!(!required.contains(&json!("command")), "{required:?}");
+	assert!(schema["properties"].get("command").is_some());
+}
+
+/// `view` has no `paths` parameter: the call must reach the error that names the
+/// `|`-joined `path`, with or without a `path`, and for an image path too.
+#[tokio::test]
+async fn a_view_call_with_paths_is_rejected_with_the_joined_path_after_real_deserialization() {
+	for arguments in [
+		json!({ "paths": ["a.rs", "b.rs"] }),
+		json!({ "path": "c.rs", "paths": ["a.rs", "b.rs"] }),
+		json!({ "path": "pic.png", "paths": ["a.rs", "b.rs"] }),
+	] {
+		let params: super::ViewParams = serde_json::from_value(arguments).expect("view params");
+		let call = crate::mcp::McpToolCall {
+			tool_name: "view".to_string(),
+			parameters: serde_json::to_value(&params).unwrap_or_default(),
+			tool_id: String::new(),
+			workdir: std::env::temp_dir(),
+		};
+		let error = crate::mcp::fs::execute_view(&call).await.expect_err("rejected");
+		assert!(error.to_string().contains("`view` has no `paths` parameter"), "{error}");
+		assert!(error.to_string().contains("path: \"a.rs|b.rs\""), "{error}");
+		let image = crate::mcp::fs::execute_view_image(&call)
+			.await
+			.expect_err("image path rejected");
+		assert!(image.to_string().contains("`paths`"), "{image}");
 	}
 }

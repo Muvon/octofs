@@ -28,7 +28,7 @@ use super::graph::{execute_graph, GraphRelation, GraphRequest, MAX_GRAPH_DEPTH};
 use super::remote::{io_exists, io_is_dir, io_metadata, io_read, io_read_capped, resolve_path_source, PathSource};
 use super::search::{SearchOutput, ViewFlags};
 use super::structure::{join_blocks_budgeted, supported_files_under, supported_remote_files};
-use crate::mcp::McpToolCall;
+use crate::mcp::{request_ctx, McpToolCall};
 use crate::structural::symbols::{find_definitions, find_references, NameMatcher, SymbolHit};
 use crate::utils::line_hash::format_line;
 use crate::utils::truncation::{format_megabytes, MAX_RESULT_BYTES};
@@ -219,6 +219,13 @@ pub async fn view_symbols(
 		..ViewFlags::default()
 	};
 	let matcher = NameMatcher::new(symbol).map_err(|e| anyhow!("{e}"))?;
+	if let (true, Some(owner)) = (references, matcher.owner()) {
+		// A usage site does not say which type owns the name it spells.
+		request_ctx::push_hint(&format!(
+			"`references` matches by spelling: every `{}` is listed, not only those of `{owner}`.",
+			matcher.name_spec()
+		));
+	}
 	let context = call.parameters.get("context").and_then(|v| v.as_i64()).unwrap_or(0) as usize;
 	if io_is_dir(source).await? {
 		return symbol_directory(call, path, source, symbol, &matcher, flags, context).await;
@@ -282,11 +289,13 @@ async fn indexed_candidates(
 	workdir: &Path,
 	directory: &Path,
 	matcher: &NameMatcher,
-	symbol: &str,
 	include_hidden: bool,
 	unfiltered_walk: bool,
 ) -> Result<DirectoryCandidates> {
-	if matcher.is_wildcard() || include_hidden || identifier_runs(symbol).is_empty() {
+	// Spell-check files for the name part only: an owner is not necessarily
+	// written beside every declaration it owns (a Go receiver, a Rust impl).
+	let name = matcher.name_spec();
+	if matcher.is_wildcard() || include_hidden || identifier_runs(name).is_empty() {
 		return Ok(DirectoryCandidates::Walk(None));
 	}
 	let root = tokio::fs::canonicalize(workdir)
@@ -313,7 +322,7 @@ async fn indexed_candidates(
 		if unindexed.is_none() && !index.has_files_under(&relative) {
 			return Ok(DirectoryCandidates::Walk(None));
 		}
-		let ids = index.files_spelling_verified(&[symbol]).await?;
+		let ids = index.files_spelling_verified(&[name]).await?;
 		let paths = ids.into_iter().filter_map(|id| index.path_of(id));
 		Ok(if let Some(mut files) = unindexed {
 			files.extend(paths);
@@ -372,7 +381,6 @@ async fn symbol_directory(
 		&call.workdir,
 		&abs_dir,
 		&matcher,
-		symbol,
 		include_hidden,
 		pattern.is_none() && max_depth.is_none(),
 	)

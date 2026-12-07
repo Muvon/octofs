@@ -7399,6 +7399,73 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn symbol_owner_qualified_definition_selects_the_owners_files_and_members() {
+		let root = graph_project(&[
+			(
+				"a.php",
+				"<?php\nclass WsProxy {\n\tpublic static function authenticate() {}\n}\n",
+			),
+			(
+				"b.php",
+				"<?php\nclass Other {\n\tpublic function authenticate() {}\n}\n",
+			),
+			("c.rs", "fn authenticate() {}\n"),
+		])
+		.await;
+		let files = |name: &str| symbol_in(&root, json!({"name": name, "flags": "l"}));
+
+		assert_eq!(execute_symbol(&files("WsProxy::authenticate")).await.unwrap(), "a.php");
+		assert_eq!(execute_symbol(&files("Other::authenticate")).await.unwrap(), "b.php");
+		assert_eq!(
+			execute_symbol(&files("authenticate")).await.unwrap(),
+			"a.php\nb.php\nc.rs"
+		);
+
+		let lines = execute_symbol(&symbol_in(&root, json!({"name": "WsProxy::authenticate"})))
+			.await
+			.unwrap();
+		assert!(lines.contains("[class WsProxy]"), "{lines}");
+		assert!(!lines.contains("Other"), "{lines}");
+
+		let miss = execute_symbol(&files("Nobody::authenticate")).await.unwrap();
+		assert!(miss.starts_with("No definitions found"), "{miss}");
+
+		for malformed in ["::authenticate", "WsProxy::"] {
+			let err = execute_symbol(&files(malformed)).await.unwrap_err().to_string();
+			assert!(err.contains("Owner::name"), "{malformed}: {err}");
+		}
+	}
+
+	#[tokio::test]
+	async fn symbol_references_with_an_owner_hint_that_they_match_by_spelling() {
+		let root = graph_project(&[(
+			"a.php",
+			"<?php\nclass WsProxy {\n\tpublic function authenticate() {}\n}\n",
+		)])
+		.await;
+		let hints_for = |params: serde_json::Value| {
+			let call = symbol_in(&root, params);
+			async move {
+				crate::mcp::request_ctx::with_request_context(None, async {
+					execute_symbol(&call).await.unwrap();
+					crate::mcp::request_ctx::drain_hints()
+				})
+				.await
+			}
+		};
+
+		let hints = hints_for(json!({"name": "WsProxy::authenticate", "relation": "references"})).await;
+		assert_eq!(
+			hints,
+			["`references` matches by spelling: every `authenticate` is listed, not only those of `WsProxy`."]
+		);
+		assert!(hints_for(json!({"name": "authenticate", "relation": "references"}))
+			.await
+			.is_empty());
+		assert!(hints_for(json!({"name": "WsProxy::authenticate"})).await.is_empty());
+	}
+
+	#[tokio::test]
 	async fn language_audit_callable_declarations_are_real_callee_targets() {
 		for (path, src, expected) in [
 			(

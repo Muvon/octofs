@@ -219,7 +219,7 @@ async fn unfiltered_exact_root_lookup_gets_complete_paths_without_a_second_walk(
 		tokio::fs::write(root.join(path), text).await.unwrap();
 	}
 	let matcher = NameMatcher::new("Needle").unwrap();
-	let candidates = |unfiltered| indexed_candidates(&root, &root, &matcher, "Needle", false, unfiltered);
+	let candidates = |unfiltered| indexed_candidates(&root, &root, &matcher, false, unfiltered);
 	assert!(
 		matches!(candidates(true).await.unwrap(), DirectoryCandidates::Files(files) if files == ["first.md", "last.rs"])
 	);

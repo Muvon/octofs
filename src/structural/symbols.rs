@@ -41,40 +41,77 @@ pub struct SymbolHit {
 	pub breadcrumb: Option<String>,
 }
 
-/// Name filter for symbol queries. `*` in the spec is a wildcard
-/// (e.g. `handle_*`, `*Config`); anything else matches exactly.
+/// Separates the owner from the name in an `Owner::name` spec.
+const OWNER_SEPARATOR: &str = "::";
+
+/// Name filter for symbol queries. `*` in the name is a wildcard
+/// (e.g. `handle_*`, `*Config`); anything else matches exactly. A spec written
+/// `Owner::name` also names the type or module that declares the symbol: the
+/// text after the last `::` is the name, the segment before it the owner.
 #[derive(Clone)]
-pub enum NameMatcher {
-	Exact(String),
-	Wildcard(regex::Regex),
+pub struct NameMatcher {
+	owner: Option<String>,
+	name_spec: String,
+	wildcard: Option<regex::Regex>,
 }
 
 impl NameMatcher {
 	pub fn new(spec: &str) -> Result<Self, String> {
-		if spec.contains('*') {
+		let (owner, name_spec) = match spec.rsplit_once(OWNER_SEPARATOR) {
+			Some((qualifier, name_spec)) => {
+				// Only the innermost owner is compared: declarations carry the
+				// simple name of their owner, not its full path.
+				let owner = qualifier
+					.rsplit_once(OWNER_SEPARATOR)
+					.map_or(qualifier, |(_, innermost)| innermost);
+				if owner.is_empty() || name_spec.is_empty() {
+					return Err(format!(
+						"Invalid symbol {spec:?}: write an owner-qualified name as `Owner::name` (e.g. \"Store::flush\"), both parts non-empty."
+					));
+				}
+				(Some(owner.to_string()), name_spec)
+			}
+			None => (None, spec),
+		};
+		let wildcard = if name_spec.contains('*') {
 			let re = format!(
 				"^{}$",
-				spec.split('*').map(regex::escape).collect::<Vec<_>>().join(".*")
+				name_spec.split('*').map(regex::escape).collect::<Vec<_>>().join(".*")
 			);
-			regex::Regex::new(&re)
-				.map(NameMatcher::Wildcard)
-				.map_err(|e| format!("Invalid symbol wildcard {spec:?}: {e}"))
+			Some(regex::Regex::new(&re).map_err(|e| format!("Invalid symbol wildcard {spec:?}: {e}"))?)
 		} else {
-			Ok(NameMatcher::Exact(spec.to_string()))
-		}
+			None
+		};
+		Ok(NameMatcher {
+			owner,
+			name_spec: name_spec.to_string(),
+			wildcard,
+		})
 	}
 
+	/// Whether `name` satisfies the name part of the spec; the owner is checked
+	/// separately, against the declaration (see [`NameMatcher::owner`]).
 	pub fn matches(&self, name: &str) -> bool {
-		match self {
-			NameMatcher::Exact(s) => s == name,
-			NameMatcher::Wildcard(re) => re.is_match(name),
+		match &self.wildcard {
+			Some(re) => re.is_match(name),
+			None => self.name_spec == name,
 		}
 	}
 
-	/// Whether the spec contains a wildcard. Wildcard definitions are always
+	/// The owner of an `Owner::name` spec; `None` for a bare name.
+	pub fn owner(&self) -> Option<&str> {
+		self.owner.as_deref()
+	}
+
+	/// The name part of the spec as written, without the owner.
+	pub fn name_spec(&self) -> &str {
+		&self.name_spec
+	}
+
+	/// Whether the name part contains a wildcard. Wildcard definitions are always
 	/// previewed; an exact name may return the complete definition.
 	pub fn is_wildcard(&self) -> bool {
-		matches!(self, NameMatcher::Wildcard(_))
+		self.wildcard.is_some()
 	}
 }
 
@@ -102,6 +139,10 @@ fn symbol_hits_by_language(
 	references: bool,
 ) -> Result<Vec<SymbolHit>, String> {
 	if language == "markdown" {
+		// A heading has no owner, so it never satisfies an `Owner::name` definition.
+		if !references && matcher.owner().is_some() {
+			return Ok(Vec::new());
+		}
 		return Ok(markdown_heading_hits(contents, matcher));
 	}
 	let lang = languages::get_language(language)
@@ -171,6 +212,13 @@ fn tree_hits(
 						pending_sites.insert(site.id());
 					}
 				} else {
+					// An undeclared owner (None) never equals the queried one.
+					if matcher
+						.owner()
+						.is_some_and(|owner| lang.extract_symbol_owner(node, contents).as_deref() != Some(owner))
+					{
+						return;
+					}
 					let start = span.start_position();
 					hits.push(SymbolHit {
 						line: start.row + 1,

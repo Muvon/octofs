@@ -1292,6 +1292,12 @@ pub struct ViewParams {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[schemars(skip)]
 	pub symbol: Option<serde_json::Value>,
+	/// Not a parameter of `view`: kept only so a call that passes `paths` reaches the error
+	/// naming the `|`-joined `path`, instead of serde dropping the key and the call failing
+	/// with a bare "Missing `path`". Left out of the schema.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(skip)]
+	pub paths: Option<serde_json::Value>,
 	/// Return the complete file when re-viewing a whole file, e.g. after losing earlier context.
 	/// No effect on ranges or searches; output limits unchanged.
 	#[serde(default)]
@@ -1443,8 +1449,10 @@ pub struct TextEditParams {
 	/// Ordered exact replacements; each old_text must match once unless replace_all.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub edits: Option<Vec<TextReplacement>>,
-	/// Operation to perform.
-	pub command: TextEditCommand,
+	/// Operation. Default: `str_replace` when `old_text` or `edits` is given, `create` when only
+	/// `content` is given.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub command: Option<TextEditCommand>,
 	/// File path (ssh://user@host:port/path for remote).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub path: Option<String>,

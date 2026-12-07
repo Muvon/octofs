@@ -175,14 +175,11 @@ pub async fn undo_edit(source: &PathSource) -> Result<String> {
 
 // Execute a text editor command following modern text editor specifications
 pub async fn execute_text_edit(call: &McpToolCall) -> Result<String> {
-	// Extract command parameter
 	let command = match call.parameters.get("command") {
 		Some(Value::String(cmd)) => cmd.clone(),
+		None | Some(Value::Null) => infer_text_edit_command(call)?.to_string(),
 		Some(_) => {
 			bail!("Command parameter must be a string");
-		}
-		None => {
-			bail!("Missing required 'command' parameter");
 		}
 	};
 
@@ -253,6 +250,20 @@ pub async fn execute_text_edit(call: &McpToolCall) -> Result<String> {
 			text_editing::delete_file_spec(&resolve_path_source(&path, &call.workdir)).await
 		}
 		_ => bail!("Invalid command: {command}. Allowed commands are: create, str_replace, delete, undo_edit"),
+	}
+}
+
+/// The `command` of a `text_edit` call that omits it, taken from the parameters it does
+/// carry. `delete` and `undo_edit` are never inferred: a guess there loses a file or a
+/// revision the caller did not name.
+fn infer_text_edit_command(call: &McpToolCall) -> Result<&'static str> {
+	let given = |name: &str| call.parameters.get(name).is_some_and(|v| !v.is_null());
+	if given("edits") || given("old_text") {
+		Ok("str_replace")
+	} else if given("content") {
+		Ok("create")
+	} else {
+		bail!("Missing `command`: one of create, str_replace, delete, undo_edit.")
 	}
 }
 
@@ -632,8 +643,10 @@ pub async fn execute_view(call: &McpToolCall) -> Result<String> {
 }
 
 /// The `path` parameter of a view: one path, or several joined with `|`. An array is
-/// rejected with a pointer to that form.
+/// rejected with a pointer to that form, and so is `paths`. Every view entry point
+/// (text and image) reads `path` here first, so the `paths` check lives here too.
 fn view_path(call: &McpToolCall) -> Result<Option<&str>> {
+	reject_paths_param(call)?;
 	match call.parameters.get("path") {
 		None | Some(Value::Null) => Ok(None),
 		Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s)),
@@ -674,6 +687,22 @@ fn reject_moved_symbol_params(call: &McpToolCall) -> Result<()> {
 		);
 	}
 	Ok(())
+}
+
+/// `paths` is not a parameter of `view`: serde drops the key, so without this check the
+/// call fails with a "Missing `path`" error that does not say what to pass instead.
+fn reject_paths_param(call: &McpToolCall) -> Result<()> {
+	let Some(paths) = call.parameters.get("paths").filter(|value| !value.is_null()) else {
+		return Ok(());
+	};
+	let listed: Option<Vec<&str>> = paths
+		.as_array()
+		.and_then(|items| items.iter().map(Value::as_str).collect());
+	let joined = match listed {
+		Some(items) if !items.is_empty() => items.join("|"),
+		_ => "a.rs|b.rs".to_string(),
+	};
+	bail!("`view` has no `paths` parameter: join the files in `path` with `|`, e.g. path: {joined:?}.")
 }
 
 async fn render_view(call: &McpToolCall) -> Result<String> {

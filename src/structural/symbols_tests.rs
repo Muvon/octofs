@@ -803,3 +803,105 @@ fn rust_audit_binding_definitions_and_uses() {
 		);
 	}
 }
+
+const OWNED_PHP: &str = "<?php\nclass WsProxy {\n\tpublic static function authenticate() {}\n\tpublic function handle_open() {}\n\tpublic function handle_close() {}\n}\nclass Other {\n\tpublic function authenticate() {}\n}\n";
+
+const OWNED_RUST: &str = "trait AiProvider {\n\tfn get_model_pricing(&self);\n}\nstruct OpenRouterProvider;\nimpl AiProvider for OpenRouterProvider {\n\tfn get_model_pricing(&self) {}\n}\nstruct Other;\nimpl AiProvider for Other {\n\tfn get_model_pricing(&self) {}\n}\n";
+
+fn definition_lines(label: &str, src: &str, spec: &str) -> Vec<usize> {
+	find_definitions(label, src, &NameMatcher::new(spec).unwrap())
+		.unwrap()
+		.iter()
+		.map(|hit| hit.line)
+		.collect()
+}
+
+#[test]
+fn name_matcher_splits_owner_at_the_last_separator() {
+	let bare = NameMatcher::new("flush").unwrap();
+	assert_eq!(bare.owner(), None);
+	assert_eq!(bare.name_spec(), "flush");
+
+	let owned = NameMatcher::new("Store::flush").unwrap();
+	assert_eq!(owned.owner(), Some("Store"));
+	assert_eq!(owned.name_spec(), "flush");
+	// The owner never takes part in the name test.
+	assert!(owned.matches("flush"));
+	assert!(!owned.matches("Store::flush"));
+	assert!(!owned.is_wildcard());
+
+	// Only the innermost owner segment counts.
+	assert_eq!(NameMatcher::new("app::Store::flush").unwrap().owner(), Some("Store"));
+
+	let wildcard = NameMatcher::new("Store::*").unwrap();
+	assert_eq!(wildcard.owner(), Some("Store"));
+	assert!(wildcard.is_wildcard());
+	assert!(wildcard.matches("anything"));
+}
+
+#[test]
+fn malformed_owner_qualified_names_are_errors() {
+	for spec in ["::name", "Owner::", "::", "A::::b"] {
+		let Err(message) = NameMatcher::new(spec) else {
+			panic!("{spec:?} must be rejected");
+		};
+		assert!(message.contains("Owner::name"), "{spec:?}: {message}");
+	}
+}
+
+#[test]
+fn owner_qualified_php_definition_keeps_only_that_owners_member() {
+	assert_eq!(definition_lines("a.php", OWNED_PHP, "WsProxy::authenticate"), [3]);
+	assert_eq!(definition_lines("a.php", OWNED_PHP, "Other::authenticate"), [8]);
+	// A bare name still finds every declaration of it.
+	assert_eq!(definition_lines("a.php", OWNED_PHP, "authenticate"), [3, 8]);
+}
+
+#[test]
+fn owner_qualified_wildcards_list_one_owners_members() {
+	assert_eq!(definition_lines("a.php", OWNED_PHP, "WsProxy::*"), [3, 4, 5]);
+	assert_eq!(definition_lines("a.php", OWNED_PHP, "WsProxy::handle_*"), [4, 5]);
+	assert!(definition_lines("a.php", OWNED_PHP, "Other::handle_*").is_empty());
+}
+
+#[test]
+fn a_wrong_or_missing_owner_gives_no_definition() {
+	assert!(definition_lines("a.php", OWNED_PHP, "Nobody::authenticate").is_empty());
+	// A top-level declaration has no owner to match.
+	assert!(definition_lines("a.php", OWNED_PHP, "Other::WsProxy").is_empty());
+	assert!(definition_lines("a.php", OWNED_PHP, "WsProxy::WsProxy").is_empty());
+	assert!(definition_lines("a.md", "# Setup\n", "Docs::Setup").is_empty());
+}
+
+#[test]
+fn owner_of_a_trait_impl_is_the_implementing_type() {
+	assert_eq!(
+		definition_lines("a.rs", OWNED_RUST, "OpenRouterProvider::get_model_pricing"),
+		[6]
+	);
+	assert_eq!(definition_lines("a.rs", OWNED_RUST, "Other::get_model_pricing"), [10]);
+	assert_eq!(
+		definition_lines("a.rs", OWNED_RUST, "AiProvider::get_model_pricing"),
+		[2]
+	);
+	assert!(definition_lines("a.rs", OWNED_RUST, "Missing::get_model_pricing").is_empty());
+}
+
+#[test]
+fn references_with_an_owner_match_the_name_by_spelling() {
+	let owned = find_references("a.php", OWNED_PHP, &NameMatcher::new("WsProxy::authenticate").unwrap()).unwrap();
+	let bare = find_references("a.php", OWNED_PHP, &NameMatcher::new("authenticate").unwrap()).unwrap();
+	assert_eq!(
+		owned.iter().map(|hit| hit.line).collect::<Vec<_>>(),
+		bare.iter().map(|hit| hit.line).collect::<Vec<_>>()
+	);
+	assert!(!owned.is_empty());
+}
+
+#[test]
+fn svelte_script_blocks_apply_the_owner() {
+	let src = "<script>\nclass A {\n\tgo() {}\n}\nclass B {\n\tgo() {}\n}\n</script>";
+	assert_eq!(definition_lines("a.svelte", src, "go"), [3, 6]);
+	assert_eq!(definition_lines("a.svelte", src, "A::go"), [3]);
+	assert_eq!(definition_lines("a.svelte", src, "B::go"), [6]);
+}
