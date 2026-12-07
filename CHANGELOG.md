@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.30.0] - 2026-12-07
+
+Text-edit fields were renamed, with deprecated names still accepted; file creation can overwrite existing files, and edits infer commands and match owned symbols.
+
+### 🚨 Breaking Changes
+
+- **fs**: rename text-edit request fields `b95c5ae3`
+
+### ✨ New Features & Enhancements
+
+- **fs**: support create-time file overwrites `28678f43`
+- infer text-edit commands and match owned symbols `7881fd82`
+
+### 🔧 Improvements & Optimizations
+
+- **ci**: schedule CI and handle pull request closures `3e70dce8`
+
+### 🐛 Bug Fixes & Stability
+
+- **mcp**: accept deprecated text_edit parameter names `eb8990e4`
+
+### 🔄 Other Changes
+
+3 maintenance, dependency, and tooling updates not listed individually.
+
 ## [0.29.4] - 2026-12-03
 
 Code search resolves imports by source language, recognizes language-specific declarations and bindings, and searches unindexed files with corrected Markdown heading locations.
