@@ -179,7 +179,7 @@ relation in [Symbol lookups](code-exploration.md#symbol-lookups).
 
 A multi-command tool (`command` + operands):
 
-- **create** — new file only; fails if it exists, parent directories are made.
+- **create** — new file; fails if it exists unless `overwrite: true` is passed (`undo_edit` then restores the old content). Parent directories are made.
 - **str_replace** — raw file text (real newlines, no `N:hh` prefixes);
   `old_text` must match exactly once, or set `replace_all: true`. Multiple
   matches return an error listing their line ids, no match the closest matches, for `batch_edit`.

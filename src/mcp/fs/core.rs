@@ -198,8 +198,17 @@ pub async fn execute_text_edit(call: &McpToolCall) -> Result<String> {
 					bail!("Missing or invalid 'content' parameter for create command");
 				}
 			};
+			let overwrite = call
+				.parameters
+				.get("overwrite")
+				.and_then(|v| v.as_bool())
+				.unwrap_or(false);
 			let source = resolve_path_source(&path, &call.workdir);
-			file_ops::create_file_spec(&source, &content).await
+			if overwrite && io_exists(&source).await? {
+				text_editing::overwrite_file_spec(&source, &content).await
+			} else {
+				file_ops::create_file_spec(&source, &content).await
+			}
 		}
 		"str_replace" if call.parameters.get("edits").is_some_and(|v| !v.is_null()) => {
 			super::multi_edit::execute_edits(call).await

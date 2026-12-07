@@ -124,6 +124,24 @@ pub async fn delete_file_spec(source: &PathSource) -> Result<String> {
 	Ok(format!("Successfully deleted {}", source.display()))
 }
 
+/// Replace a whole file with `content`: `create` with `overwrite`. Saves history first so
+/// `undo_edit` can restore the previous content. Refuses directories.
+pub async fn overwrite_file_spec(source: &PathSource, content: &str) -> Result<String> {
+	if io_metadata(source).await?.is_dir {
+		bail!("{} is a directory; `create` writes files.", source.display());
+	}
+
+	let file_lock = acquire_file_lock(source).await?;
+	let _lock_guard = file_lock.lock().await;
+
+	save_file_history(source).await?;
+	atomic_write(source, content).await?;
+	// The model authored every line, as with a new file.
+	super::delta::note_create(source, content);
+
+	Ok(format!("File overwritten successfully with {} bytes", content.len()))
+}
+
 // Line-id helpers are shared from utils::line_hash.
 use crate::utils::line_hash::{format_line, line_id_at, parse_endpoint, resolve_line_index, verify_line_id, Endpoint};
 

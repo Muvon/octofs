@@ -5378,6 +5378,60 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn test_text_edit_create_overwrites_only_when_asked_and_supports_undo() {
+		let temp_dir = tempfile::TempDir::new().unwrap();
+		let path = temp_dir.path().join("note.txt").to_string_lossy().to_string();
+		let edit = |parameters: serde_json::Value| {
+			let call = McpToolCall::test_call("text_edit", parameters);
+			async move { crate::mcp::fs::core::execute_text_edit(&call).await }
+		};
+
+		edit(json!({ "command": "create", "path": path, "content": "first\n" }))
+			.await
+			.unwrap();
+
+		let refused = edit(json!({ "command": "create", "path": path, "content": "second\n" }))
+			.await
+			.unwrap_err()
+			.to_string();
+		assert!(refused.contains("overwrite: true"), "got: {refused}");
+		assert_eq!(fs::read_to_string(&path).await.unwrap(), "first\n");
+
+		let replaced = edit(json!({
+			"command": "create",
+			"path": path,
+			"content": "second\n",
+			"overwrite": true
+		}))
+		.await
+		.unwrap();
+		assert!(replaced.contains("overwritten"), "got: {replaced}");
+		assert_eq!(fs::read_to_string(&path).await.unwrap(), "second\n");
+
+		edit(json!({ "command": "undo_edit", "path": path })).await.unwrap();
+		assert_eq!(fs::read_to_string(&path).await.unwrap(), "first\n");
+
+		// On a path that does not exist yet, overwrite is a plain create.
+		let fresh = temp_dir.path().join("fresh.txt").to_string_lossy().to_string();
+		edit(json!({ "command": "create", "path": fresh, "content": "x", "overwrite": true }))
+			.await
+			.unwrap();
+		assert_eq!(fs::read_to_string(&fresh).await.unwrap(), "x");
+
+		let directory = temp_dir.path().to_string_lossy().to_string();
+		let not_a_file = edit(json!({
+			"command": "create",
+			"path": directory,
+			"content": "x",
+			"overwrite": true
+		}))
+		.await
+		.unwrap_err()
+		.to_string();
+		assert!(not_a_file.contains("is a directory"), "got: {not_a_file}");
+	}
+
+	#[tokio::test]
 	async fn test_text_edit_delete_missing_file_errors() {
 		let temp_dir = tempfile::TempDir::new().unwrap();
 		let path = temp_dir.path().join("nope.txt").to_string_lossy().to_string();

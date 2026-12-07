@@ -718,7 +718,7 @@ impl OctofsServer {
 			path, old_text, new_text, and optional replace_all at the call level. Text is raw file text \
 			(real newlines, no `N:hh` prefixes); old_text must match exactly once, or set replace_all: \
 			true. On multiple matches the error lists their line ids; on none it lists the closest \
-			matches, for batch_edit. create: new file only — fails if it exists; parent directories are \
+			matches, for batch_edit. create: new file — fails if it exists unless overwrite: true; parent directories are \
 			made. delete: remove a file (not a directory). undo_edit: revert the last edit to path (10 \
 			levels, delete included). Use batch_edit for replacements or insertions addressed by line \
 			ids."
@@ -1459,6 +1459,9 @@ pub struct TextEditParams {
 	/// Content for `create`.
 	#[serde(default)]
 	pub content: Option<String>,
+	/// `create`: replace the file when it already exists. Default: false.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub overwrite: Option<bool>,
 	/// `str_replace`: exact text to find (single edit).
 	#[serde(default)]
 	pub old_text: Option<String>,
