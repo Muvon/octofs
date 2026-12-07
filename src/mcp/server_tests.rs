@@ -1716,6 +1716,39 @@ async fn text_edit_infers_a_missing_command() {
 	assert!(schema["properties"].get("command").is_some());
 }
 
+/// The names `text_edit` had before the rename are deprecated aliases: accepted on
+/// input, absent from the schema.
+#[tokio::test(flavor = "multi_thread")]
+async fn text_edit_accepts_its_deprecated_parameter_names() {
+	let (client, _server_task, _unsolicited) = connect().await;
+	let call = |arguments: serde_json::Value| {
+		let arguments = arguments.as_object().unwrap().clone();
+		client.call_tool(CallToolRequestParams::new("text_edit").with_arguments(arguments))
+	};
+
+	let created = call(json!({ "path": "legacy.txt", "content": "one\ntwo\n" }))
+		.await
+		.expect("create with content");
+	assert_ne!(created.is_error, Some(true), "{:?}", created.content);
+
+	let replaced = call(json!({ "path": "legacy.txt", "old_text": "one", "new_text": "uno" }))
+		.await
+		.expect("replace with old_text");
+	assert_ne!(replaced.is_error, Some(true), "{:?}", replaced.content);
+
+	let batched = call(json!({ "edits": [{ "path": "legacy.txt", "old_text": "two", "new_text": "dos" }] }))
+		.await
+		.expect("edits with old_text");
+	assert_ne!(batched.is_error, Some(true), "{:?}", batched.content);
+
+	let tools = client.list_tools(None).await.unwrap();
+	let text_edit = tools.tools.iter().find(|t| t.name == "text_edit").unwrap();
+	let schema = serde_json::to_string(&text_edit.input_schema).unwrap();
+	for deprecated in ["old_text", "new_text", "\"content\""] {
+		assert!(!schema.contains(deprecated), "{deprecated} leaked into the schema");
+	}
+}
+
 /// `view` has no `paths` parameter: the call must reach the error that names the
 /// `|`-joined `path`, with or without a `path`, and for an image path too.
 #[tokio::test]

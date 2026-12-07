@@ -1429,7 +1429,12 @@ fn edit_anchor_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
 pub struct TextReplacement {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub path: Option<String>,
+	// `old_text` and `new_text` are deprecated: the names before the 2026-12 rename to those
+	// of Anthropic's text editor tool. Still accepted so prompts and clients written for them
+	// keep working; a serde alias stays out of the schema.
+	#[serde(alias = "old_text")]
 	pub old_str: String,
+	#[serde(alias = "new_text")]
 	pub new_str: String,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub replace_all: Option<bool>,
@@ -1457,16 +1462,19 @@ pub struct TextEditParams {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub path: Option<String>,
 	/// File content for `create`.
-	#[serde(default)]
+	// Deprecated alias `content`: see `TextReplacement`.
+	#[serde(default, alias = "content")]
 	pub file_text: Option<String>,
 	/// `create`: replace the file when it already exists. Default: false.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub overwrite: Option<bool>,
 	/// `str_replace`: exact text to find (single edit).
-	#[serde(default)]
+	// Deprecated alias `old_text`: see `TextReplacement`.
+	#[serde(default, alias = "old_text")]
 	pub old_str: Option<String>,
 	/// `str_replace`: replacement text (single edit).
-	#[serde(default)]
+	// Deprecated alias `new_text`: see `TextReplacement`.
+	#[serde(default, alias = "new_text")]
 	pub new_str: Option<String>,
 	/// `str_replace`: replace every occurrence (rename-style). Default: false.
 	#[serde(default)]
