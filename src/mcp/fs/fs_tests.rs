@@ -7428,6 +7428,48 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn a_list_of_names_answers_each_under_its_name_with_merged_hits() {
+		let root = graph_project(&[("src/lib.rs", "fn alpha() {}\nfn beta() {\n\talpha();\n}\n")]).await;
+		let answer = execute_symbol(&symbol_in(&root, json!({"name": ["alpha", "beta"]})))
+			.await
+			.unwrap();
+		assert!(answer.text.starts_with("alpha:\n"), "{}", answer.text);
+		assert!(answer.text.contains("\n\nbeta:\n"), "{}", answer.text);
+		let lines: Vec<Option<usize>> = answer.result.hits.iter().map(|hit| hit.line).collect();
+		assert_eq!(lines, vec![Some(1), Some(2)]);
+		assert_eq!(answer.result.more, 0);
+
+		// One name in a list answers like the name alone, under its name.
+		let alone = execute_symbol(&symbol_in(&root, json!({"name": "alpha"})))
+			.await
+			.unwrap();
+		let listed = execute_symbol(&symbol_in(&root, json!({"name": ["alpha"]})))
+			.await
+			.unwrap();
+		assert_eq!(listed.text, format!("alpha:\n{}", alone.text));
+		assert_eq!(listed.result, alone.result);
+	}
+
+	#[tokio::test]
+	async fn a_list_of_names_is_rejected_where_one_name_is_needed() {
+		let root = graph_project(&[("src/lib.rs", "fn alpha() {}\n")]).await;
+		for (params, needle) in [
+			(json!({"name": []}), "empty list"),
+			(json!({"name": ["alpha", " "]}), "list of non-empty strings"),
+			(
+				json!({"relation": "path", "name": ["alpha"], "to": "alpha"}),
+				"takes one `name`",
+			),
+		] {
+			let error = execute_symbol(&symbol_in(&root, params.clone()))
+				.await
+				.unwrap_err()
+				.to_string();
+			assert!(error.contains(needle), "{params}: {error}");
+		}
+	}
+
+	#[tokio::test]
 	async fn rust_audit_bodyless_declarations_are_callable_and_keep_the_trait_owner() {
 		let src = "trait Api {\n fn read(&self);\n}\nunsafe extern \"C\" {\n fn raw();\n}\nfn run(api: &dyn Api){ api.read(); unsafe { raw(); } }";
 		let root = graph_project(&[("src/lib.rs", src)]).await;

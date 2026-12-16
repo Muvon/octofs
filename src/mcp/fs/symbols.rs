@@ -192,9 +192,49 @@ fn optional_depth(call: &McpToolCall) -> Result<Option<usize>> {
 	}
 }
 
-/// Entry point of the `symbol` tool: validate the parameter combination for
-/// the relation, then answer it from a text-level lookup or the code graph.
+/// Entry point of the `symbol` tool. A list of names is one query per name,
+/// each answer under its name and the structured results merged in order.
 pub async fn execute_symbol(call: &McpToolCall) -> Result<SymbolAnswer> {
+	let Some(Value::Array(names)) = call.parameters.get("name") else {
+		return symbol_for_name(call).await;
+	};
+	if names.is_empty() {
+		bail!("`name` is an empty list: pass a name or a list of names.");
+	}
+	if optional_text(call, "relation")? == Some("path") {
+		bail!("relation \"path\" takes one `name`: pass a string, not a list.");
+	}
+	let mut answers = Vec::with_capacity(names.len());
+	for name in names {
+		let Some(name) = name.as_str().map(str::trim).filter(|name| !name.is_empty()) else {
+			bail!("`name` must be a string or a list of non-empty strings.");
+		};
+		let mut single = call.clone();
+		single.parameters["name"] = Value::String(name.to_string());
+		answers.push((name, symbol_for_name(&single).await?));
+	}
+	let text = answers
+		.iter()
+		.map(|(name, answer)| format!("{name}:\n{}", answer.text))
+		.collect::<Vec<_>>()
+		.join("\n\n");
+	if text.len() > MAX_RESULT_BYTES {
+		bail!(
+			"Result is {}, too large to return in one tool result (limit {}). Look up fewer names in one call.",
+			format_megabytes(text.len()),
+			format_megabytes(MAX_RESULT_BYTES)
+		);
+	}
+	let kept = answers.len();
+	Ok(SymbolAnswer {
+		text,
+		result: SymbolResult::merge(answers.into_iter().map(|(_, answer)| answer.result).collect(), kept),
+	})
+}
+
+/// One `symbol` query: validate the parameter combination for the relation,
+/// then answer it from a text-level lookup or the code graph.
+async fn symbol_for_name(call: &McpToolCall) -> Result<SymbolAnswer> {
 	let relation = optional_text(call, "relation")?.unwrap_or(DEFINITION_RELATION);
 	let name = optional_text(call, "name")?;
 	let to = optional_text(call, "to")?;

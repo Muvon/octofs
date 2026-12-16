@@ -662,9 +662,9 @@ impl OctofsServer {
 			idempotent_hint = true,
 			open_world_hint = false
 		),
-		description = "Answer code-structure questions across the repo in one call: where a function or type is defined, \
-			what calls it, what it calls, every reference, what implements or extends it, what a file imports. Prefer it \
-			to text search for these. Look up a symbol by `name` (not `pattern`, which filters filenames). \
+		description = "Answer code-structure questions across the repo for one name or a list in one call: where it is \
+			defined, its callers and callees, every reference, what implements or extends it, what a file imports. Prefer \
+			it to text search for these. Look up a symbol by `name` (not `pattern`, which filters filenames). \
 			Imports take `path` instead; a path query takes `name` and `to`. `relation` picks what comes back. \
 			`definition` (default) returns the symbol's source and `references` matches by spelling (including unrelated bindings) \
 			in a file or under a directory, as `N:hh content` lines whose ids feed `batch_edit`. The \
@@ -1333,10 +1333,11 @@ pub enum SymbolRelation {
 	"then":{"required":["to"],"properties":{"to":{"pattern":r"\S"}}}, "else":{"properties":{"to":false}}
 }))]
 pub struct SymbolParams {
-	/// Symbol name, or `Owner::name`. `*` wildcards (e.g. "handle_*") work with `definition` and
+	/// Symbol name, or `Owner::name`; a list looks up several in one call, each answer under its
+	/// name (not with relation `path`). `*` wildcards (e.g. "handle_*") work with `definition` and
 	/// `references` only. Required, except for `imports` and `imported_by`, which take a file.
 	#[serde(default)]
-	pub name: Option<String>,
+	pub name: Option<SymbolNames>,
 	/// `definition`/`references`: file or directory to search (default: the workdir; ssh:// works).
 	/// Graph relations: narrows which definitions of `name` start the query, or is the file for
 	/// `imports`/`imported_by`; must be inside the workdir, which is always the graph's scope.
@@ -1366,6 +1367,14 @@ pub struct SymbolParams {
 	/// `definition`/`references`: `c` match count per file, `l` matching file paths only.
 	#[serde(default)]
 	pub flags: Option<String>,
+}
+
+/// The `name` of a `symbol` call: one name, or several looked up in one call.
+#[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum SymbolNames {
+	One(String),
+	Several(Vec<String>),
 }
 
 /// One span of a multi-range `view` read.

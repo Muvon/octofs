@@ -389,8 +389,15 @@ async fn imports_list_files_by_path_and_external_imports_by_their_import_string(
 		serde_json::json!({ "relation": "imports", "path": "src/ext.rs" }),
 	)
 	.await;
-	assert!(external.text.contains("external: serde"), "{}", external.text);
-	assert_eq!(listed(&external), (&[SymbolLocation::path_only("serde")][..], 0));
+	assert!(
+		external.text.contains("external: serde::Serialize"),
+		"{}",
+		external.text
+	);
+	assert_eq!(
+		listed(&external),
+		(&[SymbolLocation::path_only("serde::Serialize")][..], 0)
+	);
 }
 
 #[tokio::test]
