@@ -34,6 +34,8 @@ use crate::utils::line_hash::format_line;
 use crate::utils::truncation::{format_megabytes, MAX_RESULT_BYTES};
 use anyhow::{anyhow, bail, Result};
 use rayon::prelude::*;
+use rmcp::schemars;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -52,6 +54,82 @@ const TEXT_SEARCH_PARAMS: [&str; 5] = ["flags", "context", "pattern", "max_depth
 const DEFINITION_RELATION: &str = "definition";
 /// The `references` relation.
 const REFERENCES_RELATION: &str = "references";
+
+/// One place a `symbol` answer lists.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SymbolLocation {
+	/// File path as the text shows it, or the import string of an external import.
+	pub path: String,
+	/// 1-based line; absent for a file, an external import and a per-file row (flags `c`, `l`).
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub line: Option<usize>,
+	/// Enclosing names (`impl Store › fn flush`) or `Owner::name`; absent when the text shows none.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub name: Option<String>,
+}
+
+impl SymbolLocation {
+	/// A result that is only a path: a file, an external import, a per-file row.
+	pub(super) fn path_only(path: &str) -> Self {
+		Self {
+			path: path.to_string(),
+			line: None,
+			name: None,
+		}
+	}
+}
+
+/// The structured form of a `symbol` answer: what the text lists, in the same order.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SymbolResult {
+	/// The listed results; for relation `path`, the nodes of the first chain the text prints.
+	pub hits: Vec<SymbolLocation>,
+	/// How many results exist beyond the listed ones; 0 when nothing is cut.
+	pub more: usize,
+}
+
+impl SymbolResult {
+	/// The results of several files in order. Files from `kept` on were cut
+	/// from the text, so their results only count towards `more`.
+	fn merge(results: Vec<SymbolResult>, kept: usize) -> Self {
+		let mut merged = Self::default();
+		for (index, result) in results.into_iter().enumerate() {
+			merged.more += result.more;
+			if index < kept {
+				merged.hits.extend(result.hits);
+			} else {
+				merged.more += result.hits.len();
+			}
+		}
+		merged
+	}
+}
+
+/// A `symbol` answer: the text the model reads and the structured result
+/// built from the same data.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SymbolAnswer {
+	pub text: String,
+	pub result: SymbolResult,
+}
+
+impl SymbolAnswer {
+	/// An answer with nothing to list: "No ... found", a closing diagnostic.
+	pub fn message(text: impl Into<String>) -> Self {
+		Self {
+			text: text.into(),
+			result: SymbolResult::default(),
+		}
+	}
+}
+
+/// One file's answer put under its path, like `SearchOutput::label` does for text.
+fn labeled(flags: ViewFlags, path: &str, body: SymbolAnswer) -> SymbolAnswer {
+	SymbolAnswer {
+		text: flags.output.label(path, &body.text),
+		result: body.result,
+	}
+}
 
 /// A trimmed string parameter; `None` when absent, null or blank (the default
 /// a client fills in for an unused field).
@@ -116,7 +194,7 @@ fn optional_depth(call: &McpToolCall) -> Result<Option<usize>> {
 
 /// Entry point of the `symbol` tool: validate the parameter combination for
 /// the relation, then answer it from a text-level lookup or the code graph.
-pub async fn execute_symbol(call: &McpToolCall) -> Result<String> {
+pub async fn execute_symbol(call: &McpToolCall) -> Result<SymbolAnswer> {
 	let relation = optional_text(call, "relation")?.unwrap_or(DEFINITION_RELATION);
 	let name = optional_text(call, "name")?;
 	let to = optional_text(call, "to")?;
@@ -146,10 +224,10 @@ pub async fn execute_symbol(call: &McpToolCall) -> Result<String> {
 		let result = view_symbols(call, path, &source, name, relation == REFERENCES_RELATION, output).await?;
 		// Count and files-only rows are not budgeted per file, so a huge tree
 		// could still overflow the transport.
-		if result.len() > MAX_RESULT_BYTES {
+		if result.text.len() > MAX_RESULT_BYTES {
 			bail!(
 				"Result is {}, too large to return in one tool result (limit {}). Narrow `path`, `pattern` or `name`.",
-				format_megabytes(result.len()),
+				format_megabytes(result.text.len()),
 				format_megabytes(MAX_RESULT_BYTES)
 			);
 		}
@@ -212,7 +290,7 @@ pub async fn view_symbols(
 	symbol: &str,
 	references: bool,
 	output: SearchOutput,
-) -> Result<String> {
+) -> Result<SymbolAnswer> {
 	let flags = ViewFlags {
 		output,
 		references,
@@ -240,7 +318,7 @@ async fn symbol_file(
 	matcher: &NameMatcher,
 	flags: ViewFlags,
 	context: usize,
-) -> Result<String> {
+) -> Result<SymbolAnswer> {
 	// Same caps as a whole-file view: refuse oversized files instead of
 	// parsing megabytes of declarations.
 	let metadata = io_metadata(source)
@@ -255,23 +333,27 @@ async fn symbol_file(
 		.ok_or_else(|| anyhow!("File is too large (>5MB)"))?;
 	let label = path.to_string();
 	let matcher = matcher.clone();
-	let body = tokio::task::spawn_blocking(move || -> Result<Option<String>, String> {
+	let body = tokio::task::spawn_blocking(move || -> Result<Option<SymbolAnswer>, String> {
 		// Borrow valid UTF-8 from the read buffer, keeping lossy decoding for binary input.
 		let content = String::from_utf8_lossy(&bytes);
 		let hits = symbol_hits(&label, &content, &matcher, flags)?;
-		Ok(render_hits_body(&content, &hits, &matcher, flags, context))
+		Ok(render_hits_body(&label, &content, &hits, &matcher, flags, context))
 	})
 	.await
 	.map_err(|e| anyhow!("Failed to search symbols: {e}"))?
 	.map_err(|e| anyhow!("{e}"))?;
 
 	let Some(body) = body else {
-		return Ok(no_symbol_matches(flags, symbol, &format!("in {path}")));
+		return Ok(SymbolAnswer::message(no_symbol_matches(
+			flags,
+			symbol,
+			&format!("in {path}"),
+		)));
 	};
 	// Count and files-only results are one row that names the file, like the
 	// content search; line results stand alone.
 	Ok(if flags.output.is_compact() {
-		flags.output.label(path, &body)
+		labeled(flags, path, body)
 	} else {
 		body
 	})
@@ -347,7 +429,7 @@ async fn symbol_directory(
 	matcher: &NameMatcher,
 	flags: ViewFlags,
 	context: usize,
-) -> Result<String> {
+) -> Result<SymbolAnswer> {
 	let pattern = call
 		.parameters
 		.get("pattern")
@@ -388,7 +470,7 @@ async fn symbol_directory(
 	let symbol = symbol.to_string();
 	// The walk, read, parse and render are all CPU/IO-bound blocking work —
 	// one spawn_blocking, files in parallel like the tree content search.
-	let output = tokio::task::spawn_blocking(move || -> Result<String, String> {
+	let output = tokio::task::spawn_blocking(move || -> Result<SymbolAnswer, String> {
 		let (files, candidates) = match candidates {
 			DirectoryCandidates::Files(files) => (files, None),
 			DirectoryCandidates::Walk(candidates) => match supported_files_under(
@@ -399,11 +481,16 @@ async fn symbol_directory(
 				include_hidden,
 			)? {
 				Some(files) => (files, candidates),
-				None => return Ok(format!("No files matched pattern \"{}\".", pattern.unwrap_or_default())),
+				None => {
+					return Ok(SymbolAnswer::message(format!(
+						"No files matched pattern \"{}\".",
+						pattern.unwrap_or_default()
+					)))
+				}
 			},
 		};
 
-		let mut blocks: Vec<(usize, String)> = files
+		let mut blocks: Vec<(usize, SymbolAnswer)> = files
 			.par_iter()
 			.enumerate()
 			.filter_map(|(i, rel_path)| {
@@ -426,11 +513,11 @@ async fn symbol_directory(
 				let bytes = read_capped(&full_path)?;
 				let content = String::from_utf8_lossy(&bytes);
 				let body = render_symbol_body(rel_path, &content, &matcher, flags, context)?;
-				Some((i, flags.output.label(rel_path, &body)))
+				Some((i, labeled(flags, rel_path, body)))
 			})
 			.collect();
 		blocks.sort_by_key(|(i, _)| *i);
-		let blocks: Vec<String> = blocks.into_iter().map(|(_, block)| block).collect();
+		let blocks: Vec<SymbolAnswer> = blocks.into_iter().map(|(_, block)| block).collect();
 		Ok(join_symbol_blocks(&label, blocks, flags, &symbol))
 	})
 	.await;
@@ -450,7 +537,7 @@ async fn symbol_directory_remote(
 	matcher: &NameMatcher,
 	flags: ViewFlags,
 	context: usize,
-) -> Result<String> {
+) -> Result<SymbolAnswer> {
 	let pattern = call
 		.parameters
 		.get("pattern")
@@ -468,7 +555,12 @@ async fn symbol_directory_remote(
 		.unwrap_or(false);
 	let files = match supported_remote_files(source, pattern.as_deref(), max_depth, include_hidden).await? {
 		Some(files) => files,
-		None => return Ok(format!("No files matched pattern \"{}\".", pattern.unwrap_or_default())),
+		None => {
+			return Ok(SymbolAnswer::message(format!(
+				"No files matched pattern \"{}\".",
+				pattern.unwrap_or_default()
+			)))
+		}
 	};
 
 	// Read concurrently like the remote outline (oversized files are not
@@ -496,12 +588,12 @@ async fn symbol_directory_remote(
 	let matcher = matcher.clone();
 	let symbol = symbol.to_string();
 	let output = tokio::task::spawn_blocking(move || {
-		let blocks: Vec<String> = reads
+		let blocks: Vec<SymbolAnswer> = reads
 			.into_iter()
 			.filter_map(|(_, rel_path, content)| {
 				let content = content?;
 				let body = render_symbol_body(&rel_path, &content, &matcher, flags, context)?;
-				Some(flags.output.label(&rel_path, &body))
+				Some(labeled(flags, &rel_path, body))
 			})
 			.collect();
 		join_symbol_blocks(&label, blocks, flags, &symbol)
@@ -537,24 +629,37 @@ fn render_symbol_body(
 	matcher: &NameMatcher,
 	flags: ViewFlags,
 	context: usize,
-) -> Option<String> {
+) -> Option<SymbolAnswer> {
 	let hits = symbol_hits(path_label, contents, matcher, flags).ok()?;
-	render_hits_body(contents, &hits, matcher, flags, context)
+	render_hits_body(path_label, contents, &hits, matcher, flags, context)
 }
 
+/// One file's hits as text and as structure. Count and files-only rows list
+/// the file itself; line output lists the hits the budget kept.
 fn render_hits_body(
+	path_label: &str,
 	contents: &str,
 	hits: &[SymbolHit],
 	matcher: &NameMatcher,
 	flags: ViewFlags,
 	context: usize,
-) -> Option<String> {
+) -> Option<SymbolAnswer> {
 	if hits.is_empty() {
 		return None;
 	}
+	let file_row = SymbolResult {
+		hits: vec![SymbolLocation::path_only(path_label)],
+		more: 0,
+	};
 	match flags.output {
-		SearchOutput::Count => Some(hits.len().to_string()),
-		SearchOutput::FilesOnly => Some(String::new()),
+		SearchOutput::Count => Some(SymbolAnswer {
+			text: hits.len().to_string(),
+			result: file_row,
+		}),
+		SearchOutput::FilesOnly => Some(SymbolAnswer {
+			text: String::new(),
+			result: file_row,
+		}),
 		SearchOutput::Lines | SearchOutput::OnlyMatching => {
 			let (mut body, omitted) = if flags.references {
 				render_reference_hits(contents, hits, context, MAX_RESULT_BYTES)
@@ -566,7 +671,22 @@ fn render_hits_body(
 					"\n[symbol results truncated: {omitted} hits omitted — narrow `name` or count them with `flags: \"c\"`]"
 				));
 			}
-			Some(body)
+			// Both renderers drop hits from the end, so the listed ones are a prefix.
+			let listed = hits[..hits.len() - omitted]
+				.iter()
+				.map(|hit| SymbolLocation {
+					path: path_label.to_string(),
+					line: Some(hit.line),
+					name: hit.breadcrumb.clone(),
+				})
+				.collect();
+			Some(SymbolAnswer {
+				text: body,
+				result: SymbolResult {
+					hits: listed,
+					more: omitted,
+				},
+			})
 		}
 	}
 }
@@ -690,25 +810,36 @@ fn render_reference_hits(contents: &str, hits: &[SymbolHit], context: usize, bud
 
 /// Join per-file blocks for a directory search: compact modes one row per
 /// file, line modes the `path:` block style under the result budget.
-fn join_symbol_blocks(label: &str, blocks: Vec<String>, flags: ViewFlags, symbol: &str) -> String {
+fn join_symbol_blocks(label: &str, blocks: Vec<SymbolAnswer>, flags: ViewFlags, symbol: &str) -> SymbolAnswer {
 	if blocks.is_empty() {
-		return no_symbol_matches(flags, symbol, &format!("under {label}"));
+		return SymbolAnswer::message(no_symbol_matches(flags, symbol, &format!("under {label}")));
 	}
+	let (texts, results): (Vec<String>, Vec<SymbolResult>) =
+		blocks.into_iter().map(|block| (block.text, block.result)).unzip();
 	if flags.output.is_compact() {
-		return blocks.join("\n");
+		let kept = results.len();
+		return SymbolAnswer {
+			text: texts.join("\n"),
+			result: SymbolResult::merge(results, kept),
+		};
 	}
-	let (mut out, omitted) = join_blocks_budgeted(&blocks, MAX_RESULT_BYTES);
+	let (mut out, omitted) = join_blocks_budgeted(&texts, MAX_RESULT_BYTES);
+	// Whole files are dropped from the end, so the kept ones are a prefix.
+	let result = SymbolResult::merge(results, texts.len() - omitted);
 	if out.is_empty() {
-		return format!(
-			"[symbol results truncated: {omitted} files omitted — narrow `path`, `pattern` or `max_depth`]"
-		);
+		return SymbolAnswer {
+			text: format!(
+				"[symbol results truncated: {omitted} files omitted — narrow `path`, `pattern` or `max_depth`]"
+			),
+			result,
+		};
 	}
 	if omitted > 0 {
 		out.push_str(&format!(
 			"\n\n[symbol results truncated: {omitted} files omitted — narrow `path`, `pattern` or `max_depth`]"
 		));
 	}
-	out
+	SymbolAnswer { text: out, result }
 }
 
 fn no_symbol_matches(flags: ViewFlags, symbol: &str, scope: &str) -> String {

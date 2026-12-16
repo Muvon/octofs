@@ -86,7 +86,9 @@ fn render(
 		depth: None,
 	};
 	let (relations, direction) = relation.traversal().unwrap();
-	render_traversal(snapshot, &request, scope, relations, direction, depth).unwrap()
+	render_traversal(snapshot, &request, scope, relations, direction, depth)
+		.unwrap()
+		.text
 }
 
 /// The graph of every supported file of `root`: the oracle a scoped answer
@@ -168,7 +170,7 @@ fn render_path(
 		path: None,
 		depth: None,
 	};
-	render_paths(snapshot, &request, scope, depth, partial).unwrap()
+	render_paths(snapshot, &request, scope, depth, partial).unwrap().text
 }
 
 /// The chains from the whole-repository graph and from the scoped search must

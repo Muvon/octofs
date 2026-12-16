@@ -261,7 +261,10 @@ fn a_cut_keeps_certain_hops_first_and_orders_each_group_by_path() {
 			from_node_id: "z.rs::t".to_string(),
 		})
 		.collect();
-	let rows = ranked_rows(&graph, &level);
+	let rows: Vec<String> = ranked_rows(&graph, &level)
+		.into_iter()
+		.map(|(label, _)| label)
+		.collect();
 	assert_eq!(
 		rows,
 		vec![

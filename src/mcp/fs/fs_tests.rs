@@ -6885,7 +6885,7 @@ mod tests {
 		let file = create_test_rs_file(src).await;
 		let path = file.path().to_string_lossy().to_string();
 		let call = McpToolCall::test_call("symbol", json!({ "path": path, "name": "flush" }));
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		// Exact name, definition ≤ 32 lines: the full body with the same ids a
 		// plain view renders, headed by the enclosing-symbol breadcrumb.
 		let expected = format!(
@@ -6901,7 +6901,7 @@ mod tests {
 			"symbol",
 			json!({ "path": path, "name": "flush", "relation": "definition" }),
 		);
-		assert_eq!(execute_symbol(&explicit).await.unwrap(), expected);
+		assert_eq!(execute_symbol(&explicit).await.unwrap().text, expected);
 	}
 
 	#[tokio::test]
@@ -6911,7 +6911,7 @@ mod tests {
 		let call = McpToolCall::test_call("symbol", json!({"path":file.path(), "name":"needle"}));
 		let decoded = "fn needle() { /* \u{fffd} */ }";
 		assert_eq!(
-			execute_symbol(&call).await.unwrap(),
+			execute_symbol(&call).await.unwrap().text,
 			format!("{} {decoded}", lid(decoded, 1))
 		);
 	}
@@ -6925,7 +6925,7 @@ mod tests {
 			"symbol",
 			json!({ "path": path, "name": "flush", "relation": "references" }),
 		);
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		let expected = format!(
 			"[impl Store › fn flush] [def]\n{} \tpub fn flush(&mut self) {{\n\
 [impl Store › fn drain]\n{} \t\tself.flush();\n\
@@ -6943,7 +6943,7 @@ mod tests {
 		let file = create_test_rs_file(src).await;
 		let path = file.path().to_string_lossy().to_string();
 		let call = McpToolCall::test_call("symbol", json!({ "path": path, "name": "handle_*" }));
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		// Wildcards always preview: first 4 lines, the omitted marker, last line.
 		let expected = format!(
 			"{} fn handle_request() {{\n{} \t1\n{} \t2\n{} \t3\n… 3 lines omitted …\n{} }}",
@@ -6972,7 +6972,7 @@ mod tests {
 		for (relation, count) in [("definition", 1), ("references", 2)] {
 			let mut call = McpToolCall::test_call("symbol", json!({"name":"probe","relation":relation,"flags":"c"}));
 			call.workdir = root.path().to_owned();
-			let result = execute_symbol(&call).await.unwrap();
+			let result = execute_symbol(&call).await.unwrap().text;
 			let mut expected: Vec<_> = ["a.cjs", "b.mts", "c.cts", "d.sh", "e.cpp"]
 				.iter()
 				.map(|file| format!("{file}\t{count}"))
@@ -7015,10 +7015,10 @@ mod tests {
 				.iter()
 				.map(|(path, _, defs, refs)| format!("{path}\t{}", if relation == "definition" { defs } else { refs }))
 				.collect();
-			assert_eq!(execute_symbol(&call).await.unwrap(), expected.join("\n"));
+			assert_eq!(execute_symbol(&call).await.unwrap().text, expected.join("\n"));
 			for ((path, _, _, _), row) in cases.iter().zip(expected) {
 				call.parameters["path"] = json!(path);
-				assert_eq!(execute_symbol(&call).await.unwrap(), row);
+				assert_eq!(execute_symbol(&call).await.unwrap().text, row);
 			}
 		}
 	}
@@ -7029,10 +7029,10 @@ mod tests {
 		let file = create_test_rs_file(src).await;
 		let path = file.path().to_string_lossy().to_string();
 		let count = McpToolCall::test_call("symbol", json!({ "path": path, "name": "*", "flags": "c" }));
-		let result = execute_symbol(&count).await.unwrap();
+		let result = execute_symbol(&count).await.unwrap().text;
 		assert_eq!(result, format!("{path}\t2"));
 		let files_only = McpToolCall::test_call("symbol", json!({ "path": path, "name": "*", "flags": "l" }));
-		let result = execute_symbol(&files_only).await.unwrap();
+		let result = execute_symbol(&files_only).await.unwrap().text;
 		assert_eq!(result, path);
 	}
 
@@ -7119,7 +7119,7 @@ mod tests {
 		let file = create_test_rs_file("fn a() {}\n").await;
 		let path = file.path().to_string_lossy().to_string();
 		let call = McpToolCall::test_call("symbol", json!({ "path": path, "name": "missing" }));
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(
 			result.starts_with(&format!("No definitions found for symbol \"missing\" in {path}.")),
 			"got: {result}"
@@ -7158,7 +7158,7 @@ mod tests {
 		// No `path`: the workdir is searched.
 		let mut call = McpToolCall::test_call("symbol", json!({ "name": "handle_*" }));
 		call.workdir = root.path().to_path_buf();
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(result.contains("a.rs:"), "got: {result}");
 		assert!(result.contains("sub/b.rs:"), "got: {result}");
 		assert!(result.contains("handle_a"), "got: {result}");
@@ -7167,7 +7167,7 @@ mod tests {
 
 		let mut call = McpToolCall::test_call("symbol", json!({ "path": ".", "name": "handle_*", "max_depth": 1 }));
 		call.workdir = root.path().to_path_buf();
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(result.contains("a.rs:"), "got: {result}");
 		assert!(!result.contains("sub/b.rs"), "max_depth ignored: {result}");
 
@@ -7176,7 +7176,7 @@ mod tests {
 			json!({ "path": ".", "name": "handle_*", "pattern": "**/*.rs" }),
 		);
 		call.workdir = root.path().to_path_buf();
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(result.contains("a.rs:"), "got: {result}");
 		assert!(!result.contains("e.py"), "pattern ignored: {result}");
 	}
@@ -7187,9 +7187,9 @@ mod tests {
 		let file = create_test_rs_file(src).await;
 		let path = file.path().to_string_lossy().to_string();
 		let padded = McpToolCall::test_call("symbol", json!({ "path": path, "name": "  flush  " }));
-		let padded_result = execute_symbol(&padded).await.unwrap();
+		let padded_result = execute_symbol(&padded).await.unwrap().text;
 		let plain = McpToolCall::test_call("symbol", json!({ "path": path, "name": "flush" }));
-		let plain_result = execute_symbol(&plain).await.unwrap();
+		let plain_result = execute_symbol(&plain).await.unwrap().text;
 		assert_eq!(padded_result, plain_result);
 		assert!(padded_result.contains("pub fn flush"), "got: {padded_result}");
 	}
@@ -7233,7 +7233,7 @@ mod tests {
 
 		let mut call = McpToolCall::test_call("symbol", json!({ "path": ".", "name": "handle_*" }));
 		call.workdir = root.path().to_path_buf();
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(result.contains("c.rs:"), "got: {result}");
 		assert!(result.contains("handle_c"), "got: {result}");
 		assert!(!result.contains("a.css"), "css file listed: {result}");
@@ -7248,16 +7248,16 @@ mod tests {
 		fs::write(work.join("c.md"), "# Target").await.unwrap();
 		let mut call = symbol_in(&root, json!({"name":"Target", "flags":"l"}));
 		call.workdir = work.clone();
-		assert_eq!(execute_symbol(&call).await.unwrap(), "b.rs\nc.md");
+		assert_eq!(execute_symbol(&call).await.unwrap().text, "b.rs\nc.md");
 		fs::write(work.join("b.rs"), "fn Former() {}").await.unwrap();
 		fs::rename(work.join("c.md"), work.join("a.md")).await.unwrap();
 		fs::write(work.join("new.rs"), "fn Target() {}").await.unwrap();
-		assert_eq!(execute_symbol(&call).await.unwrap(), "a.md\nnew.rs");
+		assert_eq!(execute_symbol(&call).await.unwrap().text, "a.md\nnew.rs");
 		call.parameters["relation"] = json!("references");
-		assert_eq!(execute_symbol(&call).await.unwrap(), "a.md\nnew.rs");
+		assert_eq!(execute_symbol(&call).await.unwrap().text, "a.md\nnew.rs");
 		call.parameters["pattern"] = json!("*.absent");
 		assert_eq!(
-			execute_symbol(&call).await.unwrap(),
+			execute_symbol(&call).await.unwrap().text,
 			"No files matched pattern \"*.absent\"."
 		);
 	}
@@ -7283,25 +7283,25 @@ mod tests {
 		// A language the index leaves out (Markdown) is still searched.
 		let mut call = McpToolCall::test_call("symbol", json!({ "path": ".", "name": "Installation" }));
 		call.workdir = work.clone();
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(result.contains("# Installation"), "markdown heading: {result}");
 
 		// A directory named explicitly outside the workdir (`..`) is walked.
 		let mut call = McpToolCall::test_call("symbol", json!({ "path": "../sibling", "name": "sibling_fn" }));
 		call.workdir = work.clone();
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(result.contains("sibling_fn"), "sibling directory: {result}");
 
 		// A hidden directory named explicitly is walked.
 		let mut call = McpToolCall::test_call("symbol", json!({ "path": ".hidden", "name": "hidden_fn" }));
 		call.workdir = work.clone();
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(result.contains("hidden_fn"), "hidden directory: {result}");
 
 		// The ordinary case still finds the file.
 		let mut call = McpToolCall::test_call("symbol", json!({ "path": ".", "name": "handle_main" }));
 		call.workdir = work;
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(result.contains("handle_main"), "{result}");
 	}
 
@@ -7315,7 +7315,7 @@ mod tests {
 			"symbol",
 			json!({ "path": md.path().to_string_lossy().to_string(), "name": "Installation" }),
 		);
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(result.contains("# Installation"), "got: {result}");
 
 		let svelte = tempfile::Builder::new().suffix(".svelte").tempfile().unwrap();
@@ -7329,7 +7329,7 @@ mod tests {
 			"symbol",
 			json!({ "path": svelte.path().to_string_lossy().to_string(), "name": "greet" }),
 		);
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(result.contains("function greet"), "got: {result}");
 	}
 
@@ -7342,7 +7342,8 @@ mod tests {
 		let symbol_call = McpToolCall::test_call("symbol", json!({ "path": path, "name": "main" }));
 		let symbol = crate::mcp::request_ctx::with_request_context(Some(cache.clone()), execute_symbol(&symbol_call))
 			.await
-			.unwrap();
+			.unwrap()
+			.text;
 		assert!(symbol.contains("fn main()"));
 		// A whole-file view after the symbol search must still return the full
 		// content: had the symbol search registered as a view, this would return
@@ -7433,18 +7434,21 @@ mod tests {
 		for (name, qualified, line) in [("read", "Api::read", 2), ("raw", "raw", 5)] {
 			let definition = execute_symbol(&symbol_in(&root, json!({"name":name,"flags":"c"})))
 				.await
-				.unwrap();
+				.unwrap()
+				.text;
 			assert_eq!(definition, "src/lib.rs\t1");
 			let callers = execute_symbol(&symbol_in(&root, json!({"relation":"callers","name":qualified})))
 				.await
-				.unwrap();
+				.unwrap()
+				.text;
 			assert!(
 				callers.contains("src/lib.rs:7  function  run"),
 				"{qualified}: {callers}"
 			);
 			let callees = execute_symbol(&symbol_in(&root, json!({"relation":"callees","name":"run"})))
 				.await
-				.unwrap();
+				.unwrap()
+				.text;
 			assert!(
 				callees.contains(&format!("src/lib.rs:{line}  function  {qualified}")),
 				"{callees}"
@@ -7468,20 +7472,27 @@ mod tests {
 		.await;
 		let files = |name: &str| symbol_in(&root, json!({"name": name, "flags": "l"}));
 
-		assert_eq!(execute_symbol(&files("WsProxy::authenticate")).await.unwrap(), "a.php");
-		assert_eq!(execute_symbol(&files("Other::authenticate")).await.unwrap(), "b.php");
 		assert_eq!(
-			execute_symbol(&files("authenticate")).await.unwrap(),
+			execute_symbol(&files("WsProxy::authenticate")).await.unwrap().text,
+			"a.php"
+		);
+		assert_eq!(
+			execute_symbol(&files("Other::authenticate")).await.unwrap().text,
+			"b.php"
+		);
+		assert_eq!(
+			execute_symbol(&files("authenticate")).await.unwrap().text,
 			"a.php\nb.php\nc.rs"
 		);
 
 		let lines = execute_symbol(&symbol_in(&root, json!({"name": "WsProxy::authenticate"})))
 			.await
-			.unwrap();
+			.unwrap()
+			.text;
 		assert!(lines.contains("[class WsProxy]"), "{lines}");
 		assert!(!lines.contains("Other"), "{lines}");
 
-		let miss = execute_symbol(&files("Nobody::authenticate")).await.unwrap();
+		let miss = execute_symbol(&files("Nobody::authenticate")).await.unwrap().text;
 		assert!(miss.starts_with("No definitions found"), "{miss}");
 
 		for malformed in ["::authenticate", "WsProxy::"] {
@@ -7566,7 +7577,8 @@ mod tests {
 			}
 			let out = execute_symbol(&symbol_in(&root, json!({"relation":"callees","name":"run"})))
 				.await
-				.unwrap();
+				.unwrap()
+				.text;
 			assert_eq!(out, format!("depth 1:\n  {path}:{expected}"), "{path}");
 		}
 	}
@@ -7589,13 +7601,13 @@ mod tests {
 	async fn symbol_callers_lists_calling_functions_by_depth() {
 		let root = rust_graph_project().await;
 		let call = symbol_in(&root, json!({ "relation": "callers", "name": "helper" }));
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(result.starts_with("depth 1:\n"), "got: {result}");
 		assert!(result.contains("src/main.rs:4  function  main"), "got: {result}");
 
 		// Two levels up from `inner`: helper at depth 1, main at depth 2.
 		let call = symbol_in(&root, json!({ "relation": "callers", "name": "inner", "depth": 2 }));
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(
 			result.contains("depth 1:\n  src/util.rs:1  function  helper"),
 			"got: {result}"
@@ -7611,12 +7623,12 @@ mod tests {
 	async fn symbol_callees_lists_called_functions() {
 		let root = rust_graph_project().await;
 		let call = symbol_in(&root, json!({ "relation": "callees", "name": "main" }));
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(result.contains("src/util.rs:1  function  helper"), "got: {result}");
 		assert!(!result.contains("inner"), "depth 1 reached depth 2: {result}");
 
 		let call = symbol_in(&root, json!({ "relation": "callees", "name": "main", "depth": 2 }));
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(
 			result.contains("depth 2:\n  src/util.rs:5  function  inner"),
 			"got: {result}"
@@ -7628,11 +7640,11 @@ mod tests {
 	async fn symbol_imports_and_imported_by_follow_a_file() {
 		let root = rust_graph_project().await;
 		let call = symbol_in(&root, json!({ "relation": "imports", "path": "src/main.rs" }));
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(result.contains("src/util.rs  file"), "got: {result}");
 
 		let call = symbol_in(&root, json!({ "relation": "imported_by", "path": "src/util.rs" }));
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(result.contains("src/main.rs  file"), "got: {result}");
 
 		// A directory is not a file node.
@@ -7646,7 +7658,7 @@ mod tests {
 	async fn symbol_imports_render_external_imports_by_their_import_string() {
 		let root = graph_project(&[("src/main.rs", "use serde::Serialize;\n\nfn main() {}\n")]).await;
 		let call = symbol_in(&root, json!({ "relation": "imports", "path": "src/main.rs" }));
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(result.contains("external: serde"), "got: {result}");
 	}
 
@@ -7655,11 +7667,11 @@ mod tests {
 	async fn symbol_supertypes_and_subtypes_follow_extends_and_implements() {
 		let root = rust_graph_project().await;
 		let call = symbol_in(&root, json!({ "relation": "supertypes", "name": "Square" }));
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(result.contains("src/model.rs:1  trait  Shape"), "got: {result}");
 
 		let call = symbol_in(&root, json!({ "relation": "subtypes", "name": "Shape" }));
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(result.contains("Square"), "got: {result}");
 	}
 
@@ -7668,7 +7680,7 @@ mod tests {
 	async fn symbol_path_renders_a_chain_between_two_symbols() {
 		let root = rust_graph_project().await;
 		let call = symbol_in(&root, json!({ "relation": "path", "name": "main", "to": "inner" }));
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(
 			result.contains("src/main.rs:4 main -calls-> src/util.rs:1 helper -calls-> src/util.rs:5 inner"),
 			"got: {result}"
@@ -7679,7 +7691,7 @@ mod tests {
 			&root,
 			json!({ "relation": "path", "name": "main", "to": "inner", "depth": 1 }),
 		);
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(
 			result.starts_with("No path from \"main\" to \"inner\" within depth 1"),
 			"got: {result}"
@@ -7695,7 +7707,7 @@ mod tests {
 		])
 		.await;
 		let call = symbol_in(&root, json!({ "relation": "callers", "name": "dup" }));
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		// Ambiguous name: one section per definition, each headed by its location.
 		assert!(result.contains("src/a.rs:1 function dup"), "got: {result}");
 		assert!(result.contains("src/b.rs:1 function dup"), "got: {result}");
@@ -7705,7 +7717,7 @@ mod tests {
 			&root,
 			json!({ "relation": "callers", "name": "dup", "path": "src/a.rs" }),
 		);
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(result.contains("call_a"), "got: {result}");
 		assert!(
 			!result.contains("call_b"),
@@ -7718,13 +7730,13 @@ mod tests {
 	async fn symbol_graph_zero_results_name_the_target_and_suggest_references() {
 		let root = rust_graph_project().await;
 		let call = symbol_in(&root, json!({ "relation": "callers", "name": "missing_fn" }));
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(result.starts_with("No definition of \"missing_fn\""), "got: {result}");
 		assert!(result.contains("relation \"references\""), "got: {result}");
 
 		// Defined, but nothing calls `main`.
 		let call = symbol_in(&root, json!({ "relation": "callers", "name": "main" }));
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(
 			result.starts_with("No callers found for \"main\" within depth 1"),
 			"got: {result}"
@@ -7739,7 +7751,7 @@ mod tests {
 		let big = vec![b'a'; crate::mcp::fs::graph::MAX_GRAPH_FILE_BYTES as usize + 1];
 		fs::write(root.path().join("src/big.rs"), big).await.unwrap();
 		let call = symbol_in(&root, json!({ "relation": "callers", "name": "helper" }));
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		let last = result.lines().last().unwrap();
 		assert!(
 			last.starts_with("[1 file(s) not in the graph: src/big.rs (over the 1 MB limit)"),
@@ -7758,7 +7770,7 @@ mod tests {
 				"flags": "", "context": 0, "pattern": "", "max_depth": 0, "include_hidden": false
 			}),
 		);
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(result.contains("main"), "got: {result}");
 	}
 
@@ -7767,7 +7779,7 @@ mod tests {
 	async fn symbol_callers_lists_the_file_for_a_call_outside_any_function() {
 		let root = graph_project(&[("src/script.py", "def helper():\n\tpass\n\nhelper()\n")]).await;
 		let call = symbol_in(&root, json!({ "relation": "callers", "name": "helper" }));
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(result.contains("src/script.py:4  file"), "got: {result}");
 	}
 
@@ -7785,7 +7797,7 @@ mod tests {
 		.await;
 		for file in ["src/net/http/server.go", "src/net/http/client.go"] {
 			let call = symbol_in(&root, json!({ "relation": "imported_by", "path": file }));
-			let result = execute_symbol(&call).await.unwrap();
+			let result = execute_symbol(&call).await.unwrap().text;
 			assert!(result.contains("cmd/app/main.go"), "{file}: {result}");
 		}
 	}
@@ -7799,7 +7811,7 @@ mod tests {
 		let refs: Vec<(&str, &str)> = files.iter().map(|(p, c)| (p.as_str(), c.as_str())).collect();
 		let root = graph_project(&refs).await;
 		let call = symbol_in(&root, json!({ "relation": "callers", "name": "new" }));
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(result.starts_with("`new` has 12 definitions"), "{result}");
 		assert!(result.contains("src/m0.rs:1"), "{result}");
 	}
@@ -7809,7 +7821,7 @@ mod tests {
 	async fn symbol_graph_sees_edits_between_calls() {
 		let root = rust_graph_project().await;
 		let call = symbol_in(&root, json!({ "relation": "callers", "name": "helper" }));
-		assert!(execute_symbol(&call).await.unwrap().contains("main"));
+		assert!(execute_symbol(&call).await.unwrap().text.contains("main"));
 
 		fs::write(
 			root.path().join("src/main.rs"),
@@ -7817,7 +7829,7 @@ mod tests {
 		)
 		.await
 		.unwrap();
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(result.contains("entry_point"), "stale graph served: {result}");
 		assert!(!result.contains("function  main"), "stale graph served: {result}");
 	}
@@ -7841,21 +7853,21 @@ mod tests {
 
 		// The crate root lists the sibling module files, nothing external.
 		let call = symbol_in(&root, json!({ "relation": "imports", "path": "src/lib.rs" }));
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(result.contains("src/store.rs  file"), "got: {result}");
 		assert!(result.contains("src/net/mod.rs  file"), "got: {result}");
 		assert!(!result.contains("external:"), "got: {result}");
 
 		// A directory module: `mod wire;` and `super::store` resolve, a third-party crate stays external.
 		let call = symbol_in(&root, json!({ "relation": "imports", "path": "src/net/mod.rs" }));
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(result.contains("src/net/wire.rs  file"), "got: {result}");
 		assert!(result.contains("src/store.rs  file"), "got: {result}");
 		assert!(result.contains("external: anyhow::Result"), "got: {result}");
 
 		// A sibling lists the module root that declares it.
 		let call = symbol_in(&root, json!({ "relation": "imported_by", "path": "src/store.rs" }));
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(result.contains("src/lib.rs  file"), "got: {result}");
 		assert!(result.contains("src/net/mod.rs  file"), "got: {result}");
 	}
@@ -7872,11 +7884,11 @@ mod tests {
 		])
 		.await;
 		let call = symbol_in(&root, json!({ "relation": "callers", "name": "double" }));
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(result.contains("src/App.svelte:"), "got: {result}");
 
 		let call = symbol_in(&root, json!({ "relation": "imported_by", "path": "src/lib/math.ts" }));
-		let result = execute_symbol(&call).await.unwrap();
+		let result = execute_symbol(&call).await.unwrap().text;
 		assert!(result.contains("src/App.svelte  file"), "got: {result}");
 	}
 
@@ -8009,7 +8021,7 @@ mod tests {
 		.unwrap();
 
 			let call = McpToolCall::test_call("symbol", json!({ "path": file_path, "name": "flush" }));
-			let result = execute_symbol(&call).await.unwrap();
+			let result = execute_symbol(&call).await.unwrap().text;
 			assert!(result.contains("[impl Store]"), "got: {result}");
 			assert!(result.contains("pub fn flush"), "got: {result}");
 
@@ -8017,7 +8029,7 @@ mod tests {
 				"symbol",
 				json!({ "path": file_path, "name": "flush", "relation": "references" }),
 			);
-			let result = execute_symbol(&call).await.unwrap();
+			let result = execute_symbol(&call).await.unwrap().text;
 			assert!(result.contains("[def]"), "got: {result}");
 			assert!(result.contains("self.flush();"), "got: {result}");
 

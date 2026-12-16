@@ -655,14 +655,17 @@ impl OctofsServer {
 
 	#[tool(
 		title = "Symbol",
+		output_schema = rmcp::handler::server::tool::schema_for_output::<fs::symbols::SymbolResult>(),
 		annotations(
 			read_only_hint = true,
 			destructive_hint = false,
 			idempotent_hint = true,
 			open_world_hint = false
 		),
-		description = "Look up a symbol by `name` (not `pattern`, which filters filenames). Imports take `path` instead; \
-			a path query takes `name` and `to`. `relation` picks what comes back. \
+		description = "Answer code-structure questions across the repo in one call: where a function or type is defined, \
+			what calls it, what it calls, every reference, what implements or extends it, what a file imports. Prefer it \
+			to text search for these. Look up a symbol by `name` (not `pattern`, which filters filenames). \
+			Imports take `path` instead; a path query takes `name` and `to`. `relation` picks what comes back. \
 			`definition` (default) returns the symbol's source and `references` matches by spelling (including unrelated bindings) \
 			in a file or under a directory, as `N:hh content` lines whose ids feed `batch_edit`. The \
 			graph relations list one hop per line as `path:line  kind  Owner::name`, grouped by `depth \
@@ -697,9 +700,11 @@ impl OctofsServer {
 			workdir,
 		};
 		request_ctx::with_request_context(session.view_cache.clone(), async move {
-			let result = fs::execute_symbol(&call).await.map_err(|e| e.to_string())?;
-			let content = with_hints(vec![ContentBlock::text(result)], &request_ctx::drain_hints());
-			Ok::<CallToolResponse, String>(CallToolResult::success(content).into())
+			let answer = fs::execute_symbol(&call).await.map_err(|e| e.to_string())?;
+			let content = with_hints(vec![ContentBlock::text(answer.text)], &request_ctx::drain_hints());
+			let mut result = CallToolResult::success(content);
+			result.structured_content = Some(serde_json::to_value(&answer.result).map_err(|e| e.to_string())?);
+			Ok::<CallToolResponse, String>(result.into())
 		})
 		.await
 	}

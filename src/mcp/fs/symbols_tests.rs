@@ -141,18 +141,30 @@ fn count_and_files_only_bodies() {
 		..ViewFlags::default()
 	};
 	assert_eq!(
-		render_hits_body(contents, &hits, &matcher, count, 0).as_deref(),
-		Some("1")
+		render_hits_body("a.rs", contents, &hits, &matcher, count, 0),
+		Some(SymbolAnswer {
+			text: "1".to_string(),
+			result: SymbolResult {
+				hits: vec![SymbolLocation::path_only("a.rs")],
+				more: 0
+			}
+		})
 	);
 	let files_only = ViewFlags {
 		output: SearchOutput::FilesOnly,
 		..ViewFlags::default()
 	};
 	assert_eq!(
-		render_hits_body(contents, &hits, &matcher, files_only, 0).as_deref(),
-		Some("")
+		render_hits_body("a.rs", contents, &hits, &matcher, files_only, 0),
+		Some(SymbolAnswer {
+			text: String::new(),
+			result: SymbolResult {
+				hits: vec![SymbolLocation::path_only("a.rs")],
+				more: 0
+			}
+		})
 	);
-	assert_eq!(render_hits_body(contents, &[], &matcher, count, 0), None);
+	assert_eq!(render_hits_body("a.rs", contents, &[], &matcher, count, 0), None);
 }
 
 #[test]
@@ -189,7 +201,7 @@ fn no_match_message_names_the_symbol_and_suggests_alternatives() {
 
 #[test]
 fn directory_join_reports_empty_and_compact_results() {
-	let empty = join_symbol_blocks("src", Vec::new(), ViewFlags::default(), "flush");
+	let empty = join_symbol_blocks("src", Vec::new(), ViewFlags::default(), "flush").text;
 	assert!(
 		empty.starts_with("No definitions found for symbol \"flush\" under src."),
 		"{empty}"
@@ -200,11 +212,11 @@ fn directory_join_reports_empty_and_compact_results() {
 	};
 	let joined = join_symbol_blocks(
 		"src",
-		vec!["a.rs\t1".to_string(), "b.rs\t2".to_string()],
+		vec![SymbolAnswer::message("a.rs\t1"), SymbolAnswer::message("b.rs\t2")],
 		compact,
 		"flush",
 	);
-	assert_eq!(joined, "a.rs\t1\nb.rs\t2");
+	assert_eq!(joined.text, "a.rs\t1\nb.rs\t2");
 }
 
 #[tokio::test]
@@ -225,5 +237,266 @@ async fn unfiltered_exact_root_lookup_gets_complete_paths_without_a_second_walk(
 	);
 	assert!(
 		matches!(candidates(false).await.unwrap(), DirectoryCandidates::Walk(Some(files)) if files == HashSet::from(["last.rs".to_string()]))
+	);
+}
+
+// ── Structured results ──────────────────────────────────────────────────
+
+const GRAPH_MAIN: &str = "mod util;\nuse crate::util::helper;\n\nfn main() {\n\thelper();\n}\n";
+const GRAPH_UTIL: &str = "pub fn helper() {\n\tinner();\n}\n\nfn inner() {}\n";
+
+fn location(path: &str, line: usize, name: &str) -> SymbolLocation {
+	SymbolLocation {
+		path: path.to_string(),
+		line: Some(line),
+		name: Some(name.to_string()),
+	}
+}
+
+async fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
+	let root = tempfile::tempdir().unwrap();
+	for (relative, content) in files {
+		let full = root.path().join(relative);
+		tokio::fs::create_dir_all(full.parent().unwrap()).await.unwrap();
+		tokio::fs::write(full, content).await.unwrap();
+	}
+	root
+}
+
+async fn answer_in(root: &tempfile::TempDir, params: serde_json::Value) -> SymbolAnswer {
+	let mut call = McpToolCall::test_call("symbol", params);
+	call.workdir = root.path().to_path_buf();
+	execute_symbol(&call).await.unwrap()
+}
+
+fn listed(answer: &SymbolAnswer) -> (&[SymbolLocation], usize) {
+	(&answer.result.hits, answer.result.more)
+}
+
+#[tokio::test]
+async fn a_definition_lists_its_line_and_enclosing_names() {
+	let src = "impl Store {\n\tpub fn flush(&mut self) {\n\t}\n}\n";
+	let root = project(&[("store.rs", src)]).await;
+	let answer = answer_in(&root, serde_json::json!({ "path": "store.rs", "name": "flush" })).await;
+	let expected_text = format!(
+		"[impl Store]\n{} \tpub fn flush(&mut self) {{\n{} \t}}",
+		line_id(2, "\tpub fn flush(&mut self) {"),
+		line_id(3, "\t}")
+	);
+	assert_eq!(answer.text, expected_text);
+	assert_eq!(listed(&answer), (&[location("store.rs", 2, "impl Store")][..], 0));
+}
+
+#[tokio::test]
+async fn references_list_one_hit_per_usage_in_text_order() {
+	let src = "impl Store {\n\tpub fn flush(&mut self) {\n\t\tOk(())\n\t}\n\tfn drain(&mut self) {\n\t\tself.flush();\n\t}\n}\n\nfn main() {\n\tstore.flush();\n}\n";
+	let root = project(&[("store.rs", src)]).await;
+	let answer = answer_in(
+		&root,
+		serde_json::json!({ "path": "store.rs", "name": "flush", "relation": "references" }),
+	)
+	.await;
+	assert!(
+		answer.text.starts_with("[impl Store › fn flush] [def]\n"),
+		"{}",
+		answer.text
+	);
+	assert_eq!(
+		listed(&answer),
+		(
+			&[
+				location("store.rs", 2, "impl Store › fn flush"),
+				location("store.rs", 6, "impl Store › fn drain"),
+				location("store.rs", 11, "fn main"),
+			][..],
+			0
+		)
+	);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_directory_search_lists_every_file_and_counts_per_file_rows() {
+	let root = project(&[
+		("a.rs", "fn needle() {}\n"),
+		("b.rs", "fn other() {}\nfn needle() {}\n"),
+	])
+	.await;
+	let lines = answer_in(&root, serde_json::json!({ "name": "needle" })).await;
+	assert_eq!(
+		listed(&lines),
+		(
+			&[
+				SymbolLocation {
+					path: "a.rs".to_string(),
+					line: Some(1),
+					name: None
+				},
+				SymbolLocation {
+					path: "b.rs".to_string(),
+					line: Some(2),
+					name: None
+				},
+			][..],
+			0
+		)
+	);
+	let count = answer_in(&root, serde_json::json!({ "name": "needle", "flags": "c" })).await;
+	assert_eq!(count.text, "a.rs\t1\nb.rs\t1");
+	assert_eq!(
+		listed(&count),
+		(
+			&[SymbolLocation::path_only("a.rs"), SymbolLocation::path_only("b.rs")][..],
+			0
+		)
+	);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn callers_list_the_calling_functions_and_a_repeat_keeps_the_structure() {
+	let root = project(&[("src/main.rs", GRAPH_MAIN), ("src/util.rs", GRAPH_UTIL)]).await;
+	let params = serde_json::json!({ "relation": "callers", "name": "helper" });
+	let first = answer_in(&root, params.clone()).await;
+	assert!(
+		first.text.starts_with("depth 1:\n  src/main.rs:4  function  main"),
+		"{}",
+		first.text
+	);
+	assert_eq!(listed(&first), (&[location("src/main.rs", 4, "main")][..], 0));
+	// The second call is answered from the cache of finished answers.
+	assert_eq!(answer_in(&root, params).await, first);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn imports_list_files_by_path_and_external_imports_by_their_import_string() {
+	let root = project(&[
+		("src/main.rs", GRAPH_MAIN),
+		("src/util.rs", GRAPH_UTIL),
+		("src/ext.rs", "use serde::Serialize;\n\nfn run() {}\n"),
+	])
+	.await;
+	let internal = answer_in(
+		&root,
+		serde_json::json!({ "relation": "imports", "path": "src/main.rs" }),
+	)
+	.await;
+	assert!(internal.text.contains("src/util.rs  file"), "{}", internal.text);
+	assert_eq!(listed(&internal), (&[SymbolLocation::path_only("src/util.rs")][..], 0));
+	let external = answer_in(
+		&root,
+		serde_json::json!({ "relation": "imports", "path": "src/ext.rs" }),
+	)
+	.await;
+	assert!(external.text.contains("external: serde"), "{}", external.text);
+	assert_eq!(listed(&external), (&[SymbolLocation::path_only("serde")][..], 0));
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_path_lists_the_nodes_of_its_chain_in_order() {
+	let root = project(&[("src/main.rs", GRAPH_MAIN), ("src/util.rs", GRAPH_UTIL)]).await;
+	let answer = answer_in(
+		&root,
+		serde_json::json!({ "relation": "path", "name": "main", "to": "inner" }),
+	)
+	.await;
+	assert!(
+		answer
+			.text
+			.contains("src/main.rs:4 main -calls-> src/util.rs:1 helper -calls-> src/util.rs:5 inner"),
+		"{}",
+		answer.text
+	);
+	assert_eq!(
+		listed(&answer),
+		(
+			&[
+				location("src/main.rs", 4, "main"),
+				location("src/util.rs", 1, "helper"),
+				location("src/util.rs", 5, "inner"),
+			][..],
+			0
+		)
+	);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn empty_answers_are_successes_with_no_hits() {
+	let root = project(&[("src/main.rs", GRAPH_MAIN), ("src/util.rs", GRAPH_UTIL)]).await;
+	for (params, text) in [
+		(
+			serde_json::json!({ "path": "src/util.rs", "name": "missing" }),
+			"No definitions found for symbol \"missing\"",
+		),
+		(
+			serde_json::json!({ "relation": "callers", "name": "missing" }),
+			"No definition of \"missing\"",
+		),
+		(
+			serde_json::json!({ "relation": "callers", "name": "main" }),
+			"No callers found for \"main\"",
+		),
+		(
+			serde_json::json!({ "relation": "path", "name": "main", "to": "inner", "depth": 1 }),
+			"No path from \"main\" to \"inner\"",
+		),
+	] {
+		let answer = answer_in(&root, params).await;
+		assert!(answer.text.starts_with(text), "{}", answer.text);
+		assert_eq!(answer.result, SymbolResult::default(), "{}", answer.text);
+	}
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_name_with_too_many_definitions_lists_the_definitions() {
+	let files: Vec<(String, String)> = (0..42)
+		.map(|n| (format!("src/m{n:02}.rs"), "pub fn new() {}\n".to_string()))
+		.collect();
+	let refs: Vec<(&str, &str)> = files.iter().map(|(p, c)| (p.as_str(), c.as_str())).collect();
+	let root = project(&refs).await;
+	let answer = answer_in(&root, serde_json::json!({ "relation": "callers", "name": "new" })).await;
+	assert!(answer.text.starts_with("`new` has 42 definitions"), "{}", answer.text);
+	assert_eq!(answer.result.hits.len(), 40);
+	assert_eq!(answer.result.more, 2);
+	assert_eq!(answer.result.hits[0], location("src/m00.rs", 1, "new"));
+}
+
+#[test]
+fn files_cut_from_the_text_only_count_towards_more() {
+	let one = |path: &str| SymbolResult {
+		hits: vec![SymbolLocation::path_only(path)],
+		more: 0,
+	};
+	let cut_inside = SymbolResult {
+		hits: vec![SymbolLocation::path_only("b.rs")],
+		more: 3,
+	};
+	let merged = SymbolResult::merge(vec![one("a.rs"), cut_inside, one("c.rs")], 2);
+	assert_eq!(
+		merged,
+		SymbolResult {
+			hits: vec![SymbolLocation::path_only("a.rs"), SymbolLocation::path_only("b.rs")],
+			more: 4
+		}
+	);
+}
+
+#[test]
+fn absent_optional_fields_are_left_out_of_the_json() {
+	let value = serde_json::to_value(SymbolResult {
+		hits: vec![SymbolLocation::path_only("a.rs"), location("a.rs", 3, "f")],
+		more: 0,
+	})
+	.unwrap();
+	assert_eq!(
+		value,
+		serde_json::json!({
+			"hits": [{ "path": "a.rs" }, { "path": "a.rs", "line": 3, "name": "f" }],
+			"more": 0
+		})
 	);
 }

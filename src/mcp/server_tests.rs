@@ -1774,3 +1774,88 @@ async fn a_view_call_with_paths_is_rejected_with_the_joined_path_after_real_dese
 		assert!(image.to_string().contains("`paths`"), "{image}");
 	}
 }
+
+/// `symbol` serves the output schema of the type it serializes: the one rmcp builds for
+/// outputs (serialized form, no top-level title), with every field documented.
+#[tokio::test(flavor = "multi_thread")]
+async fn symbol_declares_the_output_schema_of_its_result_type() {
+	let (client, _server_task, _unsolicited) = connect_legacy().await;
+	let tools = client.list_tools(None).await.expect("list tools");
+	let symbol = tools
+		.tools
+		.iter()
+		.find(|tool| tool.name == "symbol")
+		.expect("symbol tool");
+	let declared = symbol
+		.output_schema
+		.as_deref()
+		.expect("symbol declares an outputSchema");
+	let generated = rmcp::handler::server::tool::schema_for_output::<super::fs::symbols::SymbolResult>();
+	assert_eq!(declared, generated.as_ref());
+	assert_eq!(declared["type"], "object");
+	assert_eq!(declared["required"], json!(["hits", "more"]));
+	assert_eq!(declared["$defs"]["SymbolLocation"]["required"], json!(["path"]));
+	for (field, schema) in [
+		("hits", &declared["properties"]["hits"]),
+		("more", &declared["properties"]["more"]),
+		("path", &declared["$defs"]["SymbolLocation"]["properties"]["path"]),
+		("line", &declared["$defs"]["SymbolLocation"]["properties"]["line"]),
+		("name", &declared["$defs"]["SymbolLocation"]["properties"]["name"]),
+	] {
+		assert!(
+			schema["description"].is_string(),
+			"{field} has no description: {schema}"
+		);
+	}
+	for tool in tools.tools.iter().filter(|tool| tool.name != "symbol") {
+		assert!(tool.output_schema.is_none(), "{} declares an outputSchema", tool.name);
+	}
+}
+
+/// A successful `symbol` call carries `structuredContent` next to the unchanged text; a failed
+/// one carries none.
+#[tokio::test]
+async fn symbol_returns_structured_content_next_to_the_text() {
+	use rmcp::handler::server::wrapper::Parameters;
+
+	let root = tempfile::tempdir().expect("server root");
+	std::fs::write(root.path().join("store.rs"), "fn flush() {\n}\n").expect("seed file");
+	let server = OctofsServer::with_root(root.path().to_path_buf());
+	let (transport, _client) = tokio::io::duplex(4096);
+	let service = rmcp::service::serve_directly(server.clone(), transport, None);
+	let peer = service.peer();
+	let symbol = |params: serde_json::Value| {
+		let params: super::SymbolParams = serde_json::from_value(params).expect("symbol params");
+		server.symbol(shell_context(peer, None), Parameters(params))
+	};
+
+	let CallToolResponse::Complete(result) = symbol(json!({ "name": "flush", "path": "store.rs" }))
+		.await
+		.expect("symbol call")
+	else {
+		panic!("symbol answers with a complete result");
+	};
+	assert_ne!(result.is_error, Some(true));
+	let ContentBlock::Text(text) = &result.content[0] else {
+		panic!("symbol text comes first: {:?}", result.content);
+	};
+	assert!(text.text.contains("fn flush() {"), "{}", text.text);
+	let structured: super::fs::symbols::SymbolResult =
+		serde_json::from_value(result.structured_content.expect("structuredContent")).expect("typed result");
+	assert_eq!(
+		structured,
+		super::fs::symbols::SymbolResult {
+			hits: vec![super::fs::symbols::SymbolLocation {
+				path: "store.rs".to_string(),
+				line: Some(1),
+				name: None,
+			}],
+			more: 0,
+		}
+	);
+
+	let error = symbol(json!({ "name": "flush", "path": "missing.rs" }))
+		.await
+		.expect_err("a missing path is an error result");
+	assert!(error.contains("Path not found"), "{error}");
+}

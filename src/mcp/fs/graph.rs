@@ -22,6 +22,7 @@
 use super::graph_scoped;
 use super::remote::{parse_path_source, resolve_path_source, PathSource};
 use super::structure::supported_files_and_module_roots;
+use super::symbols::{SymbolAnswer, SymbolLocation, SymbolResult};
 use crate::mcp::{request_ctx, McpToolCall};
 use crate::structural::graph::symbols::CONFIDENCE_NAME_ONLY_MAX;
 use crate::structural::graph::types::{EXTERNAL_KIND, FILE_KIND};
@@ -170,7 +171,7 @@ pub(super) struct GraphSnapshot {
 }
 
 /// Answer a graph relation. Local only; the graph scope is `call.workdir`.
-pub async fn execute_graph(call: &McpToolCall, request: &GraphRequest<'_>) -> Result<String> {
+pub async fn execute_graph(call: &McpToolCall, request: &GraphRequest<'_>) -> Result<SymbolAnswer> {
 	if parse_path_source(&call.workdir.to_string_lossy()).is_remote() {
 		bail!(REMOTE_GRAPH_MESSAGE);
 	}
@@ -184,8 +185,9 @@ pub async fn execute_graph(call: &McpToolCall, request: &GraphRequest<'_>) -> Re
 		"{:?}|{:?}|{:?}|{scope:?}|{depth}",
 		request.relation, request.name, request.to
 	);
-	if let Some(text) = index.cached_answer(&key) {
-		return Ok(text.to_string());
+	// The cache holds the whole answer as JSON, so a hit has the structure too.
+	if let Some(cached) = index.cached_answer(&key) {
+		return serde_json::from_str(&cached).context("Cannot read the cached graph answer");
 	}
 	let generation = index.generation();
 	let budget = Some(Duration::from_millis(graph_scoped::QUERY_TIME_BUDGET_MS));
@@ -205,7 +207,7 @@ pub async fn execute_graph(call: &McpToolCall, request: &GraphRequest<'_>) -> Re
 			notices,
 			info,
 		} => (Arc::new(*snapshot), notices, info),
-		graph_scoped::Answer::Message(text) => return Ok(text),
+		graph_scoped::Answer::Message(text) => return Ok(SymbolAnswer::message(text)),
 	};
 
 	// Traversal and rendering walk the whole graph: off the async reactor.
@@ -238,12 +240,13 @@ pub async fn execute_graph(call: &McpToolCall, request: &GraphRequest<'_>) -> Re
 	// The files left out of the graph close the answer, after the notes on how
 	// far the search got.
 	for note in cap_notices.into_iter().chain(info).chain(skipped_note(&snapshot)) {
-		result.push('\n');
-		result.push_str(&note);
+		result.text.push('\n');
+		result.text.push_str(&note);
 	}
 	// A partial answer is not kept: repeating the query continues it.
 	if !partial {
-		index.store_answer(key, result.clone(), generation);
+		let cached = serde_json::to_string(&result).context("Cannot cache the graph answer")?;
+		index.store_answer(key, cached, generation);
 	}
 	Ok(result)
 }
@@ -373,7 +376,7 @@ pub(super) fn render_traversal(
 	relations: &[RelationType],
 	direction: Direction,
 	depth: usize,
-) -> Result<String> {
+) -> Result<SymbolAnswer> {
 	let graph = &snapshot.graph;
 	let relation = request.relation;
 	let (starts, target) = if relation.works_on_files() {
@@ -392,10 +395,13 @@ pub(super) fn render_traversal(
 			.ok_or_else(|| anyhow!("relation \"{}\" needs `name`.", relation.noun()))?;
 		let starts = start_nodes(graph, name, scope);
 		if starts.is_empty() {
-			return Ok(no_definition(name, scope));
+			return Ok(SymbolAnswer::message(no_definition(name, scope)));
 		}
 		if starts.len() > MAX_EXPANDED_DEFINITIONS {
-			return Ok(list_definitions(graph, name, &starts));
+			return Ok(SymbolAnswer {
+				text: list_definitions(graph, name, &starts),
+				result: definitions_result(graph, &starts),
+			});
 		}
 		(starts, format!("\"{name}\""))
 	};
@@ -404,6 +410,7 @@ pub(super) fn render_traversal(
 	let mut report = Report::default();
 	let mut total_hops = 0usize;
 	let mut shown_hops = 0usize;
+	let mut listed: Vec<SymbolLocation> = Vec::new();
 	let mut capped = false;
 	let mut listed_cut = false;
 	for start in &starts {
@@ -443,22 +450,23 @@ pub(super) fn render_traversal(
 				break;
 			}
 			report.push(format!("depth {}:", index + 1));
-			for row in ranked_rows(graph, level) {
+			for (row, location) in ranked_rows(graph, level) {
 				if shown_hops >= MAX_LISTED_RESULTS {
 					listed_cut = true;
 					break;
 				}
 				if report.push(format!("  {row}")) {
 					shown_hops += 1;
+					listed.push(location);
 				}
 			}
 		}
 	}
 	if total_hops == 0 {
-		return Ok(format!(
+		return Ok(SymbolAnswer::message(format!(
 			"No {} found for {target} within depth {depth}: relations are resolved by name and imports, not types, so dynamic dispatch and cross-language calls do not appear. Try relation \"references\" for a text-level search.",
 			relation.noun()
-		));
+		)));
 	}
 	let mut text = report.finish();
 	if shown_hops < total_hops || capped {
@@ -474,13 +482,20 @@ pub(super) fn render_traversal(
 			));
 		}
 	}
-	Ok(text)
+	Ok(SymbolAnswer {
+		text,
+		result: SymbolResult {
+			hits: listed,
+			more: total_hops.saturating_sub(shown_hops),
+		},
+	})
 }
 
-/// The hops of one level as rendered rows, certain edges before `(guess)`
-/// ones and each group by path and line, so a cut keeps the best results.
-fn ranked_rows(graph: &CodeGraph, level: &[Hop]) -> Vec<String> {
-	let mut rows: Vec<(bool, &str, u32, String)> = level
+/// The hops of one level as rendered rows with their structured form, certain
+/// edges before `(guess)` ones and each group by path and line, so a cut keeps
+/// the best results.
+fn ranked_rows(graph: &CodeGraph, level: &[Hop]) -> Vec<(String, SymbolLocation)> {
+	let mut rows: Vec<(bool, &str, u32, String, SymbolLocation)> = level
 		.iter()
 		.map(|hop| {
 			let node = graph.nodes.get(&hop.node_id);
@@ -493,18 +508,20 @@ fn ranked_rows(graph: &CodeGraph, level: &[Hop]) -> Vec<String> {
 				node.map_or("", |node| node.path.as_str()),
 				node.map_or(0, |node| node.start_line),
 				hop_label(graph, hop),
+				hop_location(graph, hop),
 			)
 		})
 		.collect();
 	rows.sort();
-	rows.into_iter().map(|(_, _, _, label)| label).collect()
+	rows.into_iter()
+		.map(|(_, _, _, label, location)| (label, location))
+		.collect()
 }
 
 /// A name with too many definitions to walk each one: the definitions
 /// themselves, so the caller can pick one with `Owner::name` or `path`.
 fn list_definitions(graph: &CodeGraph, name: &str, starts: &[String]) -> String {
-	let mut nodes: Vec<&CodeNode> = starts.iter().filter_map(|id| graph.nodes.get(id)).collect();
-	nodes.sort_by(|a, b| (&a.path, a.start_line).cmp(&(&b.path, b.start_line)));
+	let nodes = definitions_in_path_order(graph, starts);
 	let mut report = Report::default();
 	report.push(format!(
 		"`{name}` has {} definitions: too many to follow at once. Pick one with `Owner::name` or narrow with `path`.",
@@ -518,6 +535,25 @@ fn list_definitions(graph: &CodeGraph, name: &str, starts: &[String]) -> String 
 		text.push_str(&format!("\n  [+{} more]", nodes.len() - MAX_LISTED_DEFINITIONS));
 	}
 	text
+}
+
+fn definitions_in_path_order<'a>(graph: &'a CodeGraph, starts: &[String]) -> Vec<&'a CodeNode> {
+	let mut nodes: Vec<&CodeNode> = starts.iter().filter_map(|id| graph.nodes.get(id)).collect();
+	nodes.sort_by(|a, b| (&a.path, a.start_line).cmp(&(&b.path, b.start_line)));
+	nodes
+}
+
+/// The structured form of `list_definitions`: the same definitions, cut at the same place.
+fn definitions_result(graph: &CodeGraph, starts: &[String]) -> SymbolResult {
+	let nodes = definitions_in_path_order(graph, starts);
+	SymbolResult {
+		hits: nodes
+			.iter()
+			.take(MAX_LISTED_DEFINITIONS)
+			.map(|node| node_location(node))
+			.collect(),
+		more: nodes.len().saturating_sub(MAX_LISTED_DEFINITIONS),
+	}
 }
 
 /// The definitions of `name` a `path` search starts or ends at, in path
@@ -545,7 +581,7 @@ pub(super) fn render_paths(
 	scope: Option<&str>,
 	depth: usize,
 	partial: bool,
-) -> Result<String> {
+) -> Result<SymbolAnswer> {
 	let graph = &snapshot.graph;
 	let (Some(name), Some(to)) = (request.name, request.to) else {
 		bail!("relation \"path\" needs `name` and `to`.");
@@ -554,10 +590,10 @@ pub(super) fn render_paths(
 	let (ends, end_note) = path_endpoints(graph, to, None);
 	let notes: Vec<String> = start_note.into_iter().chain(end_note).collect();
 	if starts.is_empty() {
-		return Ok(no_definition(name, scope));
+		return Ok(SymbolAnswer::message(no_definition(name, scope)));
 	}
 	if ends.is_empty() && !partial {
-		return Ok(no_definition(to, None));
+		return Ok(SymbolAnswer::message(no_definition(to, None)));
 	}
 
 	// One search for every start and end definition, not one per pair.
@@ -565,6 +601,12 @@ pub(super) fn render_paths(
 	// Shortest first: only the shortest length is an answer.
 	let shortest = search.paths.first().map_or(0, Vec::len);
 	search.paths.retain(|path| path.len() == shortest);
+	// The text prints every shortest chain; the structure carries the first.
+	let hits: Vec<SymbolLocation> = search
+		.paths
+		.first()
+		.map(|path| path.iter().map(|id| id_location(graph, id)).collect())
+		.unwrap_or_default();
 	let mut text = if !search.paths.is_empty() {
 		let mut report = Report::default();
 		for path in &search.paths {
@@ -593,7 +635,10 @@ pub(super) fn render_paths(
 		text.push('\n');
 		text.push_str(&note);
 	}
-	Ok(text)
+	Ok(SymbolAnswer {
+		text,
+		result: SymbolResult { hits, more: 0 },
+	})
 }
 
 fn no_definition(name: &str, scope: Option<&str>) -> String {
@@ -631,10 +676,7 @@ fn hop_label(graph: &CodeGraph, hop: &Hop) -> String {
 		return hop.node_id.clone();
 	};
 	let relationship = graph.relationships.get(hop.via);
-	let call_line = relationship
-		.filter(|relationship| relationship.relation == RelationType::Calls && node.kind == FILE_KIND)
-		.and_then(|relationship| relationship.line);
-	let mut label = match call_line {
+	let mut label = match file_call_line(graph, hop, node) {
 		Some(line) => format!("{}:{line}  file", node.path),
 		None => node_label(node, "  "),
 	};
@@ -642,6 +684,48 @@ fn hop_label(graph: &CodeGraph, hop: &Hop) -> String {
 		label.push_str(" (guess)");
 	}
 	label
+}
+
+/// The line of the call that reached a file node: code outside any function.
+fn file_call_line(graph: &CodeGraph, hop: &Hop, node: &CodeNode) -> Option<u32> {
+	graph
+		.relationships
+		.get(hop.via)
+		.filter(|relationship| relationship.relation == RelationType::Calls && node.kind == FILE_KIND)
+		.and_then(|relationship| relationship.line)
+}
+
+/// A node as a structured result: a symbol has its line and `Owner::name`; a
+/// file is its path and an external import its import string.
+fn node_location(node: &CodeNode) -> SymbolLocation {
+	match node.kind.as_str() {
+		EXTERNAL_KIND => SymbolLocation::path_only(&node.name),
+		FILE_KIND => SymbolLocation::path_only(&node.path),
+		_ => SymbolLocation {
+			path: node.path.clone(),
+			line: Some(node.start_line as usize),
+			name: Some(qualified_name(node)),
+		},
+	}
+}
+
+fn id_location(graph: &CodeGraph, id: &str) -> SymbolLocation {
+	graph
+		.nodes
+		.get(id)
+		.map_or_else(|| SymbolLocation::path_only(id), node_location)
+}
+
+/// The structured form of `hop_label`: a file reached through a call carries the call line.
+fn hop_location(graph: &CodeGraph, hop: &Hop) -> SymbolLocation {
+	let Some(node) = graph.nodes.get(&hop.node_id) else {
+		return SymbolLocation::path_only(&hop.node_id);
+	};
+	let mut location = node_location(node);
+	if let Some(line) = file_call_line(graph, hop, node) {
+		location.line = Some(line as usize);
+	}
+	location
 }
 
 /// One path as `a -calls-> b -extends-> c`; a hop that rests on a name match
