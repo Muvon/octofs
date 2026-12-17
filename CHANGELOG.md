@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.31.0] - 2026-12-17
+
+Symbol queries now accept lists of names and return structured results.
+
+### ✨ New Features & Enhancements
+
+- **mcp**: support lists of symbol names `9054ba8e`
+- **mcp**: return structured symbol query results `8d378ca5`
+
+### 🔧 Improvements & Optimizations
+
+- **release**: use shared Rust toolchain action `5f4a87cd`
+
+### 🔄 Other Changes
+
+2 maintenance, dependency, and tooling updates not listed individually.
+
 ## [0.30.0] - 2026-12-07
 
 Text-edit fields were renamed, with deprecated names still accepted; file creation can overwrite existing files, and edits infer commands and match owned symbols.
