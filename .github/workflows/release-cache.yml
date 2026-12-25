@@ -1,0 +1,17 @@
+name: Release cache
+
+# Refreshes the build cache that release.yml restores, and publishes nothing. A tag cannot
+# save a cache for the next tag, so this runs on master. It is a file of its own because
+# GitHub disables a scheduled workflow after 60 days without activity in the repository,
+# and a release must still start then.
+on:
+  schedule:
+    # Twice a week: GitHub deletes a cache that was not read for seven days. Not minute 0,
+    # when GitHub delays scheduled runs.
+    - cron: '23 2 * * 1,4'
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build
+    uses: muvon/ci-workflow/.github/workflows/rust-build.yml@master
