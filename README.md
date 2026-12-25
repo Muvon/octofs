@@ -23,24 +23,24 @@ MCP Registry: [`io.github.Muvon/octofs`](https://registry.modelcontextprotocol.i
 
 ## Overview
 
-Octofs is a single binary that gives an AI assistant two things over MCP: tools to read, search, edit and copy files, run shell commands and reach remote hosts over SSH, and tools to explore code — file outlines, syntax-tree search and a `symbol` tool that finds definitions, references, callers, callees, imports and type hierarchies. Code-navigation tools often need a separate indexing step, and an index can fall behind files edited by another program. Octofs computes the answers from the files on disk, using an in-memory table that is built on the first query and refreshed from file metadata on every call, so there is no indexing command and no database. Measured on a 12-core Linux box with a release build: a `path` query repeated in the same process took 3 ms (median) on tokio and 224 ms on the Linux kernel tree; a query stops after 800 ms or 600 parsed files, and a name too common to finish in that time gets a partial answer that a repeated query extends.
+Octofs is a single binary that gives an AI assistant two sets of tools over MCP. One set reads, searches, edits and copies files, runs shell commands and reaches remote hosts over SSH. The other explores code: file outlines, syntax-tree search and a `symbol` tool that finds definitions, references, callers, callees, imports and type hierarchies. Code-navigation tools often need a separate indexing step, and an index can fall behind files edited by another program. Octofs has no indexing command and no database: it computes the answers from the files on disk, using an in-memory table that is built on the first query and refreshed from file metadata on every call. Measured on a 12-core Linux box with a release build, a `path` query of the `symbol` tool (how one symbol reaches another) repeated in the same process took 4 ms (median) on tokio and 232 ms on the Linux kernel tree. A query stops after about 800 ms or 600 parsed files. A name too common to finish in that time gets a partial answer, and repeating the query extends it.
 
 ## Filesystem tools
 
 With these tools an assistant can work in a project without the user pasting files: it reads and searches the tree, edits files in ways that fail loudly instead of landing on the wrong line, and runs commands. The same file tools work on a remote host when a path is an `ssh://` URL.
 
-- `view` reads a file (whole, a line range, or several ranges) or several files in one call, lists a directory (gitignore-aware, with glob patterns), searches content (literal or regex, with context lines) and returns images up to 5 MB. For clients that report a context epoch, re-viewing a whole file returns only the hunks changed since.
+- `view` reads a file (whole, a line range, or several ranges) or several files in one call, lists a directory (gitignore-aware, with glob patterns), searches content (literal or regex, with context lines) and returns images up to 5 MB. If the client tells Octofs when it drops old context (`context_epoch`), viewing a whole file again returns only the hunks changed since.
 - `text_edit` creates files, replaces exact text, deletes a file and undoes the last edits (up to 10 levels per file, kept in memory).
-- `batch_edit` applies up to 50 insert and replace operations to one file atomically. Targets are line ids of the form `N:hh` (position plus a two-letter content hash); a stale id fails with the current content and where it moved. An operation can copy lines from another file, or from the same file, instead of taking new text.
-- `shell` runs a command on the local machine. A command still running after about 10 seconds continues in the background and a completion notification arrives when it exits. Reading, searching and listing with `cat`, `grep`, `find`, `ls` and similar programs run normally, and a numbered file line in the output (`grep -n`, `rg -n`, `nl -ba`, `cat -n`) comes back as `N:hh content`, the line id `view` gives.
-- Transport is STDIO or Streamable HTTP. A non-loopback HTTP bind requires a bearer token.
-- Remote files use SSH/SFTP with your OpenSSH config. `shell` always runs locally. RSA keys are not supported (see [Remote Filesystem](#remote-filesystem-sshsftp)).
+- `batch_edit` applies up to 50 insert and replace operations to one file, all or none. Targets are line ids of the form `N:hh`: the line number plus a two-letter hash of the line's text. If that line has changed since it was read, the call fails and returns the current content and where the line went. An operation can copy lines from another file, or from the same file, instead of taking new text.
+- `shell` runs a command on the local machine. A command still running after about 10 seconds continues in the background, and Octofs notifies the client when it exits. `cat`, `grep`, `find`, `ls` and similar programs work as usual. Numbered lines that Octofs can match to a file (from `grep -n`, `rg -n`, `nl -ba`, `cat -n`) come back as `N:hh content`, with the same line ids `view` gives.
+- Clients connect over STDIO or Streamable HTTP. Over HTTP, any address other than loopback requires a bearer token.
+- Remote files go over SSH/SFTP and use your OpenSSH config. `shell` always runs locally. RSA keys are not supported (see [Remote Filesystem](#remote-filesystem-sshsftp)).
 
 ## Code exploration
 
-With these tools an assistant can ask what a file declares, where a symbol is defined and used, who calls a function, what implements a type and which files import a file, and get line ids it can pass straight to `batch_edit`.
+With these tools an assistant can ask what a file declares, where a symbol is defined and used, who calls a function, what implements a type and which files import a file. Outlines, syntax-tree matches, definitions and references come with line ids it can pass straight to `batch_edit`. The other lookups name the file and give a plain line number for each symbol.
 
-- **Outline.** `view` with `flags: "s"` lists the declarations of a file or a directory, bodies elided.
+- **Outline.** `view` with `flags: "s"` lists the declarations of a file or a directory, without their bodies.
 - **Syntax-tree search.** `view` with `ast: true` matches an ast-grep pattern such as `$OBJ.unwrap()` against the syntax tree instead of the text.
 - **Symbol lookups.** The `symbol` tool takes a `relation`: `definition` (default), `references`, `callers`, `callees`, `supertypes`, `subtypes`, `imports`, `imported_by`, or `path` (how one symbol reaches another).
 - **Search with context.** In files that have a grammar, plain `view` content search labels each match with its enclosing symbol, for example `[impl Store › fn flush]`.
@@ -51,32 +51,32 @@ The outline, syntax-tree search, `definition` and `references` also work over `s
 
 Rust, Python, JavaScript, TypeScript, Go, Java, C/C++, PHP, Bash, Ruby, Lua, JSON, Swift, Svelte, CSS, Elixir and Markdown. Support is not the same for every feature:
 
-- CSS and JSON have an outline but name no symbol for `symbol` lookups and cannot be syntax-tree searched.
-- Markdown yields its headings for the outline and for `symbol` lookups, but cannot be syntax-tree searched and contributes nothing to the graph relations (`callers`, `callees`, `supertypes`, `subtypes`, `imports`, `imported_by`, `path`). JSON contributes nothing to them either.
+- CSS and JSON have an outline, but `symbol` finds no names in them and syntax-tree search does not cover them.
+- Markdown headings show up in the outline and in `symbol` lookups. Syntax-tree search does not cover Markdown, and neither do the graph relations (`callers`, `callees`, `supertypes`, `subtypes`, `imports`, `imported_by`, `path`). JSON has no graph relations either.
 - Svelte files are read through their `<script>` blocks.
-- Bash and Lua define no extends or implements extraction, so `supertypes` and `subtypes` find nothing in them.
+- Bash and Lua have no declared inheritance, so `supertypes` and `subtypes` find nothing in them.
 
 ### Limits
 
-- Results from the graph relations come from names and imports, not types: same-name symbols can be confused and dynamic calls missed. A `(guess)` mark flags a hop matched by name alone.
-- The graph relations are local only. They do not work over `ssh://`, and they always search the whole session workdir; `path` only narrows which definitions of `name` start the query.
-- Files over 1 MB are skipped for the graph relations and named in a closing note. `view` and the text-level `symbol` lookups keep a 5 MB limit.
-- A query parses at most 600 files and runs at most 800 ms. When a name is spelled in more files than that, the answer covers the files examined, and a closing line says to repeat the query to examine the rest.
+- Results from the graph relations come from names and imports, not types: same-name symbols can be confused and dynamic calls missed. A result marked `(guess)` was matched by name alone.
+- The graph relations are local only. They do not work over `ssh://`, and they always search the whole session workdir except hidden and gitignored files; `path` only narrows which definitions of `name` start the query.
+- The graph relations skip files over 1 MB and say so in a closing note. `view`, `definition` and `references` read files up to 5 MB.
+- A graph query parses at most 600 files and searches for about 800 ms, not counting the time to refresh the index. When a name is spelled in more files than that, the answer covers the files examined, and a closing line says to repeat the query to examine the rest.
 - A name that is spelled in more than 3000 files needs a `path` or an `Owner::name` form; without one it is not traced.
 - A list shows at most 100 results, most certain first.
-- Re-exports are followed for `callers`, `callees` and `path` (Python `__init__.py` re-exports and `import *`, JavaScript and TypeScript `export ... from`, up to 3 hops), for Rust `pub use`, for C and C++ headers that include another header, and for Swift `@_exported import`. Re-exports in the other languages are not followed.
+- `callers`, `callees` and `path` follow re-exports, up to 3 hops: Python `__init__.py` re-exports and `import *`, JavaScript and TypeScript `export ... from`, Rust `pub use`, C and C++ headers that include another header, and Swift `@_exported import`. Re-exports in the other languages are not followed.
 - A call written with the path of its module or class resolves like an import of that path, with no import line in the calling file: Rust `crate::a::f()`, `super::f()`, `self::f()` and `a::b::f()`, Java `com.acme.Util.run()`, PHP `\App\Models\User::find()`, Elixir `MyApp.Repo.get(id)`. A Rust path with a capitalised segment (`Type::f()`) and a PHP function called by namespace path are not resolved this way.
 - A file that declares a name and also re-exports the same name leads to both, and a call to that name is listed under each.
 - Rust items inside a brace macro in item position (`cfg_rt! { ... }`) count as items of the surrounding module, impl or trait when the macro body parses without errors and holds only items.
 - A call to a name with several definitions in one file (a C function under `#ifdef` and `#else`, for example) leads to each of them, marked `(guess)`.
-- In C and C++, code under preprocessor shapes the parser cannot read can hide a call, so an empty or "No path" answer covers only what the parser recognised.
-- The `path` relation searches from both ends one level at a time within the same 600-file and 800 ms budget; a search that was cut says so and repeating the query continues it. "No path ... within depth N" appears only when the search finished.
+- In C and C++, some preprocessor constructs hide a call from the parser, so an empty or "No path" answer covers only what the parser recognised.
+- The `path` relation searches from both ends one level at a time within the same 600-file and 800 ms budget. If the budget runs out, the answer says so and repeating the query continues the search. "No path ... within depth N" appears only when the search finished.
 - Import resolution does not read manifests (`Cargo.toml`, the `require` lines of `go.mod`, `composer.json`, `pom.xml`) or the `paths` aliases of `tsconfig.json` and `jsconfig.json`; an aliased import counts as external.
 - Ruby calls by a bare name into a required file are missed. In Elixir, `defdelegate` counts as a call.
 - A Go import path with a dotted first segment is matched to a local directory by suffix; a path without a dot is looked up under the directory of each `go.mod`, then in the standard library (`src/<path>`).
 - Files of one directory form a package in Go and Swift; Java and PHP use the declared package or namespace. Calls to names in the same package resolve without an import.
 - A call on a receiver the tool cannot identify, such as `getRepo().save()`, is resolved by name only and shown as `(guess)`.
-- The index holds at most 160 MB of data. If a workdir's index does not fit, graph relations say so and the index is built again after a minute or when another workdir releases memory. Peak resident memory in the benchmark was 280 to 370 MB on the Linux kernel tree, depending on machine load, and 37 MB on tokio; per-repository times and memory are in [doc/code-exploration.md](doc/code-exploration.md#measurements).
+- The index holds at most 160 MB of data. If a workdir's index does not fit, the graph relations say so, and the index is built again when another workdir releases memory or after about 10 minutes. Peak resident memory in the benchmark was 280 to 370 MB on the Linux kernel tree, depending on machine load, and 37 to 38 MB on tokio; per-repository times and memory are in [doc/code-exploration.md](doc/code-exploration.md#measurements).
 
 ---
 
@@ -148,15 +148,15 @@ cargo build --release
 
 ### Pair with Octocode
 
-The shared-ID workflow requires the next Octocode release or a build of the updated source. OctoFS’s existing line-ID format is unchanged.
+Line ids work across both tools with Octocode 0.30.2 or newer.
 
-Use [Octocode](https://github.com/muvon/octocode) to find definitions, usages, and code relationships, then use OctoFS to read or edit the matching files. Octocode's MCP `structural_search` emits the same `N:hh content` source line IDs that OctoFS accepts for `batch_edit`, using their shared Octolib utility. You do not need another `view` just to obtain IDs for lines already returned.
+Use [Octocode](https://github.com/muvon/octocode) to find definitions, usages, and code relationships, then use Octofs to read or edit the matching files. Octocode's `structural_search` returns lines as `N:hh content`, with the same line ids `view` gives, so the assistant can pass them to `batch_edit` without viewing the file first.
 
-Run both servers against the same checkout. IDs describe that source snapshot: changed targets are verified at edit time, and an error supplies current context rather than guessing where to write. Exact-name lookups return complete small definitions; previews of larger matches name the ranges you can read with OctoFS.
+Run both servers on the same checkout. `batch_edit` checks each id against the file: if the line has changed, the edit fails and returns the current content instead of guessing where to write. Octocode returns short definitions in full when the name matches exactly. For longer ones it shows a preview and names the line ranges to read with Octofs.
 
 ### 1. Configure Your AI Assistant
 
-The CLI uses a `mcp` subcommand — your config must pass `["mcp"]` as args.
+The server starts with the `mcp` subcommand, so your config must pass `["mcp"]` as args.
 
 **Claude Code (CLI):**
 
@@ -199,7 +199,7 @@ The Octocode registration is optional. Install the servers you use and replace t
 }
 ```
 
-**Windsurf** (`~/.windsurf/mcp.json`):
+**Windsurf** (`~/.codeium/windsurf/mcp_config.json`):
 ```json
 {
   "mcpServers": {
@@ -234,8 +234,8 @@ Ask your AI assistant to:
 
 ### Line Identifiers
 
-Every line is addressed by a composite id `N:hh` — its 1-indexed position plus a
-2-letter hash (FNV-1a) of its content. Octocode structural-search source output uses the same shared utility and IDs. `view` renders lines as `N:hh content`:
+Every line has an id `N:hh`: its line number, counted from 1, plus a 2-letter hash
+(FNV-1a) of its content. Octocode's `structural_search` prints the same ids. `view` shows lines as `N:hh content`:
 
 ```
 1:xx fn main() {
@@ -243,47 +243,47 @@ Every line is addressed by a composite id `N:hh` — its 1-indexed position plus
 3:zz }
 ```
 
-Edit tools take these ids back as targets and verify the hash against the file
-before applying anything. A stale id (the file changed since it was viewed) fails
-with the current content around the target and where the expected content moved —
-so the model retargets from the error instead of re-reading the file. Edit results
-are diffs with fresh ids, so edits chain without re-viewing. Removed lines collapse
-to their old id range (`-12:xx..15:yy (4 lines)`), and a trailing
-`shift: lines after 40:xx +3` line says how original line numbers below each edit
-moved, so ids the model still holds can be adjusted without a failed call.
+Edit tools take these ids as targets and check the hash against the file before
+writing anything. If the line has changed since it was viewed, the call fails and
+returns the current content around the target and where the expected content moved,
+so the model can pick the new target from the error instead of reading the file
+again. If earlier Octofs edits only moved a line, its old id still works. Edit results are diffs with fresh ids, so the next edit does not need
+another `view`. Removed lines collapse to their old id range
+(`-12:xx..15:yy (4 lines)`), and a trailing `shift: lines after 40:xx +3` line says
+how far the lines below each edit moved.
 
-This is the single line-id format — there is no mode switch. Plain line numbers
-are still accepted where a position alone is safe: `view` ranges (negative counts
-from the end) and the insert anchors `0` (file start) / `-1` (append).
+This is the only line-id format, and there is no setting to change it. Plain line
+numbers are accepted where a position alone is safe: `view` and `copy_from` ranges
+(negative counts from the end) and the insert anchors `0` (file start) / `-1` (append).
 
 ### Shell Misuse Enforcement
 
 Reading, searching and listing with the shell (`cat`, `grep`, `rg`, `find`, `ls`
-and similar) run normally. A numbered line of a file in the output (`grep -n`,
-`rg -n`, `nl -ba`, `cat -n`) comes back as `N:hh content`, the line id `view`
-gives, when a file named by the command or by the output (`path:N:text`, or a path
-heading line above the numbered lines) holds exactly that text on that line, so it
-can go straight into `batch_edit`. Lines without a number, and numbered text that
-is not a file line (clock times, counts, compiler positions), stay as printed.
+and similar) work as usual. When the output numbers the lines of a file (`grep -n`,
+`rg -n`, `nl -ba`, `cat -n`), each of them comes back as `N:hh content`, with the line
+id `view` gives, so it can go straight into `batch_edit`. Octofs adds the id only when
+the command or the output names the file (`path:N:text`, or a path heading line above
+the numbered lines) and the file holds exactly that text on that line. Lines without a
+number, and numbered text that is not a file line (clock times, counts, compiler
+positions), stay as printed.
 
-Octofs rejects only programs that cannot work in the shell: bare `sleep` (a
+Octofs rejects only programs that cannot work in the `shell` tool: bare `sleep` (a
 `sleep` inside a loop body is fine) and `watch`/`top`/`htop`. The call fails with
 an error explaining what to use instead; nothing executes. Writing files with the
-usual programs (`sed -i`, `tee`, redirects) runs normally. Edits made with the
-shell are not in the undo history of `text_edit`: `undo_edit` covers only edits
-made with the edit tools.
+usual programs (`sed -i`, `tee`, redirects) works too, but `undo_edit` cannot revert
+those writes: the undo history of `text_edit` covers only edits made with the edit tools.
 
-Other guidance (out-of-bounds ranges, fuzzy-match notices) comes with
-successful responses as ⚠️ hints without failing the call. Hints come in a text
-block of their own, after the tool output, marked with `_meta: {"io.muvon/hint": true}`,
-so a client that passes the output to a program (a script that runs
-`JSON.parse` on it) can keep the hints out of it.
+Smaller problems (out-of-bounds ranges, fuzzy-match notices) do not fail the call.
+They come back as ⚠️ hints with the successful response. Hints have a text block of
+their own, after the tool output, marked with `_meta: {"io.muvon/hint": true}`, so a
+client that passes the output to a program (a script that runs `JSON.parse` on it)
+can keep the hints out of it.
 
 ### Transport Modes
 
 #### STDIO (default)
 
-Standard input/output transport. Works with all MCP clients.
+The client starts Octofs and talks to it over standard input and output. The configs above use this mode.
 
 ```bash
 octofs mcp
@@ -291,7 +291,7 @@ octofs mcp
 
 #### HTTP
 
-Streamable HTTP transport for remote access or multi-client scenarios. Every tool, `shell` included, is reachable by whoever can connect, so access is gated:
+Use Streamable HTTP for remote access or for several clients at once. Whoever can connect can use every tool, `shell` included, so access is restricted:
 
 ```bash
 # Loopback, no token: requests carrying a browser Origin header are rejected
@@ -305,7 +305,7 @@ Connect clients to `http://localhost:12345/mcp`; with a token they send `Authori
 
 ### Working Directory
 
-By default, Octofs operates in the current directory. Specify a different root:
+By default, relative paths start in the directory Octofs is started from. This is not a sandbox: the tools can reach any file your user can (see [SECURITY.md](SECURITY.md)). To use another directory, pass `--path`:
 
 ```json
 {
@@ -320,7 +320,7 @@ By default, Octofs operates in the current directory. Specify a different root:
 
 ### Remote Filesystem (SSH/SFTP)
 
-All path parameters — and `--path` itself — accept `ssh://` or `sftp://` URLs:
+`--path` and every file path you pass to a file tool accept `ssh://` or `sftp://` URLs:
 
 ```bash
 # Remote session root: relative paths resolve on the remote host
@@ -332,11 +332,11 @@ view path="ssh://deploy@example.com/etc/nginx/nginx.conf"
 ```
 
 - **Login home** — `ssh://host` (no path) and `ssh://host/~/dir` resolve against the login user's home, like `ssh host` / `scp host:dir`. `ssh://host/dir` stays absolute.
-- **OpenSSH config** — host aliases are resolved through the local OpenSSH config (including `Include` and `Match`) and honor `HostName`, `User`, `Port`, and a single `ProxyJump`. Explicit URL values win, so both `ssh://dev/path` and `ssh://user@example.com:2222/path` work as expected. Multi-hop `ProxyJump` and `ProxyCommand` routing are rejected with a clear error.
-- **Authentication** — uses the host's `IdentityAgent` (e.g. 1Password) or `$SSH_AUTH_SOCK`, then key files — `--ssh-key` if given, the host's `IdentityFile` entries, then the defaults in `~/.ssh` (`id_ed25519`, `id_ecdsa`). Passphrase-protected key files are not supported directly; use an agent instead.
-- **RSA keys are not supported** — the Rust `rsa` crate has an unfixed timing side-channel (Marvin attack, [RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071)), so octofs is built without RSA entirely. Use an ed25519 key instead (`ssh-keygen -t ed25519`); ecdsa also works. RSA-only setups fail with a clear error naming the key.
-- **Host keys** — verified against `~/.ssh/known_hosts` with the OpenSSH `accept-new` policy: unknown hosts are recorded on first use, a changed key fails closed.
-- **`--ssh-timeout SECS`** — connection timeout (default 30). Connections are pooled per host, kept alive with transport keepalives, and reconnected automatically if they drop.
+- **OpenSSH config** — Octofs resolves host aliases through your local OpenSSH config (including `Include` and `Match`) and uses `HostName`, `User`, `Port`, and a single `ProxyJump`. Explicit URL values win, so both `ssh://dev/path` and `ssh://user@example.com:2222/path` work as expected. Multi-hop `ProxyJump` and `ProxyCommand` are rejected with a clear error.
+- **Authentication** — Octofs tries the host's `IdentityAgent` (e.g. 1Password) or `$SSH_AUTH_SOCK` first, then key files: `--ssh-key` if given, the host's `IdentityFile` entries, and the default keys in `~/.ssh` (`id_ed25519`, `id_ecdsa`). It cannot open passphrase-protected key files; load the key into an agent instead.
+- **RSA keys are not supported** — the Rust `rsa` crate has an unfixed timing side-channel (Marvin attack, [RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071)), so Octofs is built without it. Use an ed25519 key instead (`ssh-keygen -t ed25519`); ecdsa also works. If you have only an RSA key file, the connection fails with an error that names the file.
+- **Host keys** — checked against `~/.ssh/known_hosts` with the OpenSSH `accept-new` policy: an unknown host is recorded on first use, and a changed key stops the connection.
+- **`--ssh-timeout SECS`** — how long to wait for the connection, and then again for the login (default 30). Octofs reuses connections, keeps idle ones alive and reconnects automatically if they drop.
 - **`shell` stays local** — commands always run on the machine where Octofs runs; only file tools (`view`, `text_edit`, `batch_edit`, and `symbol` with `definition`/`references`) reach remote hosts. The graph relations of `symbol` are local only.
 
 ---
@@ -365,8 +365,8 @@ it reads the call's `path`. Spans of one file are sorted, overlapping or adjacen
 are merged, and each gap shows as `[... N lines omitted]`. `ranges` cannot be combined
 with `start`/`end` or `content`.
 
-Output renders every line as `N:hh content` — the `N:hh` prefix is the line id
-that `batch_edit` takes as targets. Files with the extension `.spill`
+Every line comes back as `N:hh content`. The `N:hh` prefix is the line id
+that `batch_edit` takes as a target. Files with the extension `.spill`
 (saved tool output) are shown as stored, without added ids.
 
 To read several files in one call, join their paths with `|` (up to 32) or name the
@@ -375,28 +375,29 @@ The other parameters of the call (`start`/`end`, `flags`, `full`) apply to every
 of a `|` list, and a directory in the list is listed. A path that cannot be read is
 reported in its section and the others are still returned; the call fails only when
 none can be read. An image in the list is named and has to be viewed in a call of its
-own. A read that would take the result past the size limit of one tool result is named
-instead of returned.
+own. A read that would push the result over 8 MB is named instead of returned.
 
-Reuse content and line ids already returned. Read a complete relevant function or block
-in one call, combining adjacent windows. If its location is unknown, use `content` with
-enough `context` to understand the matches, then fetch only missing surrounding code.
+To save tokens, reuse content and line ids already returned, and read a complete
+function or block in one call. If its location is unknown, use `content` with enough
+`context` to understand the matches, then fetch only the missing code around them.
 Do not re-read overlapping ranges or repeatedly narrow a range just to pick edit targets.
-Re-read when the file may have changed, output was truncated, or prior context is unavailable.
-Empty files return `[empty file, 0 lines]` on an initial or forced full read.
+Re-read when the file may have changed, output was truncated, or the earlier context is gone.
+An empty file returns `[empty file, 0 lines]` on the first read and with `full: true`.
 
 **Images:** a path with a `png`, `jpg`/`jpeg`, `gif` or `webp` extension returns the
 image itself as an MCP image block (up to 5 MB; the bytes must match the extension).
 `start`/`end` and `content` do not apply to it.
 
-**Delta views:** a whole-file view of a file the session already served returns
-only the hunks changed since — the same `...`/`-`/`+` style as edit results, with
-removed lines collapsed to their old id range — or
+**Delta views:** if the client tells Octofs when it drops old context (`context_epoch`),
+viewing a whole file that the session already served returns only the hunks changed since, in the same `...`/`-`/`+`
+style as edit results with removed lines collapsed to their old id range, or
 `[unchanged since you last viewed or edited it (compared with the file on disk just now): N lines. Pass full: true to re-read, or view a line range.]`.
-Octofs' own edits keep the cache current, so a re-view after your own `batch_edit`
-costs one line. Ranged views and content search always render exactly what was asked.
-`full` has no effect on ranges or searches; omit `start`/`end`/`ranges` and content search
-to force a complete file read. It does not change output limits.
+Octofs records its own `text_edit` and `batch_edit` changes as seen (`undo_edit` is the
+exception), so a re-view after your own `batch_edit` costs one line. Other clients always get the whole file; the details are in
+[doc/tools.md](doc/tools.md#view--read-files-list-directories-search-content).
+Ranged views and content search always return exactly what was asked, and `full` has no
+effect on them; omit `start`/`end`/`ranges` and content search to force a complete file
+read. `full` does not change output limits.
 ```json
 {"path": "src/main.rs", "full": true}   // force the complete file (e.g. after context compaction)
 ```
@@ -443,10 +444,10 @@ as `{,rs}` are rejected because ripgrep does not support them.
 ```
 
 For an rg-style search across several roots, `path` accepts `|`-separated literal
-files and directories when `content` is set. The roots are not regexes: as with
-rg's positional path arguments, each one must exist. A real path containing `|`
-takes precedence over this shorthand. Root lists must be single-line, contain no
-duplicates, and are limited to 32 roots and 8192 UTF-8 bytes.
+files and directories when `content` is set. The roots are not regexes. A root that does
+not exist is skipped with a hint; the call fails only when none of them exists. A real
+path containing `|` takes precedence over this shorthand. Root lists must be single-line,
+contain no duplicates, and are limited to 32 roots and 8192 UTF-8 bytes.
 
 In the default line mode, matches in a file with a grammar are preceded by the
 enclosing symbol (e.g. `[impl Store › fn flush]`), once per symbol change. The
@@ -568,10 +569,13 @@ by name and imports, not types. Limits, the in-memory index and one worked examp
 }
 ```
 
-Matching is progressive: exact → escaped-literal recovery (double-escaped `\n`/`\t`
-interpreted when the result matches uniquely) → whitespace-normalized fuzzy with
-indentation adjustment → rich diagnostics with the closest candidates and their
-line ids. CRLF files are matched in LF space and keep their line endings on write.
+A single replacement is matched in steps. Octofs looks for the exact text first. If that
+fails and `old_str` contains a literal `\n` or `\t`, it reads them as a newline and a
+tab. If that fails too, it ignores whitespace differences and adjusts the indentation to
+the file. Both fallbacks need a unique match (with `replace_all: true`, only the second one
+does). When nothing matches, the error shows the closest candidates and their line ids.
+Replacements inside `edits` have to match exactly. In CRLF files `old_str` can use plain
+newlines, and the file keeps its line endings.
 
 **Delete file:** (recoverable with `undo_edit`)
 ```json
@@ -583,7 +587,7 @@ line ids. CRLF files are matched in LF space and keep their line endings on writ
 {"command": "undo_edit", "path": "src/main.rs"}
 ```
 
-**Check after the edit:** `text_edit` and `batch_edit` accept an optional `check`, a shell command (for example the test that covers the change) that runs after the edit is written and whose output follows the edit result. It needs the `shell` tool: a client that filters `shell` out of a session's tools sets `experimental.session.shell` to `false` in its client capabilities, and octofs then hides `check` from the edit tools and rejects it before writing anything. A missing field or any other value keeps `check` available.
+**Check after the edit:** `text_edit` and `batch_edit` accept an optional `check`, a shell command (for example the test that covers the change) that runs after the edit is written and whose output follows the edit result. `check` needs the `shell` tool. A client that filters `shell` out of a session's tools says so by setting `experimental.session.shell` to `false` in its client capabilities; Octofs then hides `check` from the edit tools and rejects it before writing anything. If the field is missing or has any other value, `check` stays available.
 
 ---
 
@@ -594,14 +598,16 @@ Perform multiple insert/replace operations on a single file atomically.
 Give only the new lines. If the first or last line of a replacement repeats the line just
 before or after its range, that line is dropped, the edit is applied and a note in the result
 says so. A lone closing bracket (`}`, `]`, `)`) or a blank line is kept, since those repeat
-legitimately. Content that is nothing but the repeat fails the call.
+legitimately. Content that is nothing but the repeat fails the call, and so does an insert
+that repeats the lines right after its anchor.
 
 Each operation has a `start`. For `replace` it's the first line of the range as a
 line id copied from `view` output (add `end` for a range; omit it for a single
 line). For `insert` it's the anchor to insert after — a line id, or the integers
 `0` (file start) / `-1` (after last line). Every id is verified against the file
-before anything applies; a stale id fails with the current content so the model
-can retarget without a re-view. The result is a diff with fresh ids.
+before anything applies; if a target line has changed, the call fails with the current
+content so the model can pick a new target without another `view`. The result is a diff
+with fresh ids.
 
 **Insert at beginning:**
 ```json
@@ -635,7 +641,7 @@ can retarget without a re-view. The result is a diff with fresh ids.
 }
 ```
 
-`copy_from` replaces `content` in an `insert` or `replace` operation; give exactly one of the two. `start` and `end` are line ids (`"12:xx"`, verified against the source) or integers (negative counts from the end); `end` defaults to `start`. The source can be another file or the edited file. A same-file source is read as it was before the call, so moving lines inside a file is one call: insert the copy and replace the old range with `""`. If the target file does not exist, it is created (with its folders) only when every operation is a `copy_from` insert at `0` or `-1`; any other edit of a missing file fails with "File not found". Copied lines are not checked for duplicates.
+In an `insert` or `replace` operation you can give `copy_from` instead of `content`; give exactly one of the two. `start` and `end` are line ids (`"12:xx"`, verified against the source) or integers (negative counts from the end); `end` defaults to `start`. The source can be another file or the edited file. A same-file source is read as it was before the call, so moving lines inside a file is one call: insert the copy and replace the old range with `""`. If the target file does not exist, it is created (with its folders) only when every operation is a `copy_from` insert at `0` or `-1`; any other edit of a missing file fails with "File not found". Copied lines are not checked for duplicates.
 
 ---
 
@@ -650,15 +656,15 @@ finish within about 10 seconds:
 ```
 
 If a command is still running at that boundary, the same process continues in
-the background. The response returns its PID and linked output resource, and a
-completion notification arrives when it exits. There is no `background` flag
+the background. The response returns its PID and a link to its output, and
+Octofs notifies the client when it exits. There is no `background` flag
 and the command is never killed or restarted during the handoff. Multiple
 distinct commands may run concurrently, including from the same working
 directory. An exact duplicate command in the same working directory is rejected
 while the first copy is still running.
 
 A client that declares the MCP tasks extension (`io.modelcontextprotocol/tasks`,
-SEP-2663) gets the promoted command as a task whose id is the job id. The client
+SEP-2663) gets a command that moved to the background as a task whose id is the job id. The client
 polls `tasks/get` and receives the same result a foreground call would have
 returned (an error result led by the exit code when the command failed);
 `tasks/cancel` stops the command's process group. While the command runs, the
@@ -667,13 +673,13 @@ elapsed time, and its latest output line.
 
 Other clients get the completion as `resources/updated` for the job resource (on
 a `subscriptions/listen` stream when the client opened one). Claude Code does not
-surface that to the model, so octofs also sends it as a Claude Code channel
-message (`notifications/claude/channel`) on pre-2026-07-28 connections — the
-exit code and output tail wake the session. Claude Code accepts channel
-messages only from servers enabled for the session, in interactive mode, and
-only on pre-2026-07-28 connections. Claude Code negotiates 2026-07-28 with stdio
-servers by default, so until it declares the tasks extension, opt out of that as
-well:
+show that to the model, so Octofs also sends the exit code and the end of the
+output as a Claude Code channel message (`notifications/claude/channel`), which
+wakes the session. Claude Code accepts channel messages only from servers enabled
+for the session, only in interactive mode, and only on connections that use an MCP
+version older than 2026-07-28. By default Claude Code negotiates 2026-07-28 with
+stdio servers. Until Claude Code declares the tasks extension, start it with the older
+protocol and the channel enabled:
 
 ```bash
 MCP_PROTOCOL_NEGOTIATION=legacy claude --dangerously-load-development-channels server:octofs
@@ -693,24 +699,30 @@ octofs/
 ├── src/
 │   ├── main.rs                  # Entry point, STDIO/HTTP server setup, signal handling
 │   ├── cli.rs                   # CLI argument parsing (clap): octofs mcp [OPTIONS]
+│   ├── http_auth.rs             # HTTP access control: bearer token, Host and Origin checks
 │   ├── mcp/
-│   │   ├── mod.rs               # McpToolCall, SessionRoot
+│   │   ├── mod.rs               # McpToolCall, SESSION_ROOT
 │   │   ├── server.rs            # OctofsServer (rmcp tool impl), Params structs, per-session state
-│   │   ├── request_ctx.rs       # Per-request hint queue + stale-file stamps
+│   │   ├── request_ctx.rs       # Per-request hint queue and view cache
 │   │   └── fs/                  # Filesystem tool implementations
 │   │       ├── mod.rs           # Re-exports
-│   │       ├── core.rs          # view, text_edit, batch_edit
+│   │       ├── core.rs          # view, text_edit, batch_edit, undo history
 │   │       ├── file_ops.rs      # view_file_spec, create_file_spec
-│   │       ├── text_editing.rs  # str_replace, batch_edit, undo, per-file locking
+│   │       ├── text_editing.rs  # str_replace, batch_edit, per-file locking
+│   │       ├── multi_edit.rs    # `edits` of text_edit: replacements across files
+│   │       ├── delta.rs         # View cache and delta views
 │   │       ├── directory.rs     # Directory listing + content search
 │   │       ├── search.rs        # literal/regex matcher, symbol breadcrumbs
 │   │       ├── structure.rs     # Structural outline mode (flags: "s")
-│   │   │   ├── symbols.rs       # `symbol` tool: definitions, references, parameter validation
-│   │   │   ├── code_index.rs    # Per-workdir in-memory code index: name filters, parsed-file cache
-│   │   │   ├── graph_scoped.rs  # `symbol` graph relations answered on the code index
-│   │   │   ├── graph.rs         # `symbol` graph relations: parameters, rendering
+│   │       ├── symbols.rs       # `symbol` tool: definitions, references, parameter validation
+│   │       ├── code_index.rs    # Per-workdir in-memory code index: name filters, parsed-file cache
+│   │       ├── graph_scoped.rs  # `symbol` graph relations answered on the code index
+│   │       ├── graph.rs         # `symbol` graph relations: parameters, rendering
 │   │       ├── ast.rs           # AST-pattern search mode (ast: true)
-│   │       ├── shell.rs         # Command execution, background, process cleanup
+│   │       ├── shell.rs         # Command execution, misuse check, process cleanup
+│   │       ├── background.rs    # Background jobs and their output
+│   │       ├── digest/          # Shortens long build and test output
+│   │       ├── line_ids.rs      # Line ids on numbered shell output
 │   │       ├── remote.rs        # SSH/SFTP path abstraction, SshHandler, SFTP pool
 │   │       └── fs_tests.rs      # Integration tests (cfg(test))
 │   ├── structural/              # Tree-sitter grammars: outline, symbols, AST search
@@ -723,17 +735,17 @@ octofs/
 │   └── utils/
 │       ├── mod.rs               # Module re-exports
 │       ├── line_hash.rs         # Composite line ids (N:hh), FNV-1a hashes, endpoint parsing
-│       └── truncation.rs        # Token estimation, smart truncation
+│       └── truncation.rs        # Token estimate, line formatting, 8 MB result limit
 ```
 
 **Key design decisions:**
 
 - **rmcp SDK** — Official Rust MCP SDK (`rmcp` 3.x) for protocol handling
-- **Tokio** — Async runtime; all file I/O uses `tokio::fs`, never blocking `std::fs`
+- **Tokio** — Async runtime; edits go through `tokio::fs`, and directory walks and index scans run on worker threads
 - **File locking** — Per-file `tokio::sync::Mutex` prevents concurrent write conflicts
 - **Undo history** — Up to 10 snapshots per file, in-memory (lost on restart)
 - **Path resolution** — Relative paths resolve against the session workdir; no canonicalization (files may not exist yet)
-- **Stale-write detection** — every edit target's `N:hh` id is verified against the file at apply time; a stale id fails with the current content instead of editing the wrong line
+- **Stale-write detection** — every edit target's `N:hh` id is verified against the file at apply time; if the line has changed, the call fails with the current content instead of editing the wrong line
 - **Code index in memory** — code-exploration answers are computed from the files on disk with an in-memory table refreshed from file metadata on every call; nothing is written to disk (see [doc/code-exploration.md](doc/code-exploration.md))
 
 ---

@@ -1,17 +1,17 @@
 # Remote filesystem (SSH/SFTP)
 
-Remote is a native capability of every file tool — always compiled in, no
-feature flag. Implementation: `src/mcp/fs/remote.rs`.
+Every file tool works on remote files over SSH. The support is always compiled in; there is
+no feature flag. Implementation: `src/mcp/fs/remote.rs`.
 
 ## Model
 
-Every path parses via `parse_path_source` into `PathSource::Local` or
+`parse_path_source` turns every path into `PathSource::Local` or
 `PathSource::Remote` (`ssh://`, `sftp://`). `resolve_path_source(path,
-workdir)` resolves locals against the workdir; a remote workdir
-(`--path ssh://…`) makes *relative* paths resolve to
-remote sources, joined with `/` by hand — never `PathBuf::join` (it inserts
+workdir)` resolves local paths against the workdir. With a remote workdir
+(`--path ssh://…`), *relative* paths become remote paths too. They are
+joined with `/` by hand, never with `PathBuf::join` (it inserts
 `\` on Windows and corrupts URLs). IPv6 hosts (`ssh://user@[::1]:2222/path`)
-parse.
+work.
 
 ## URL grammar
 
@@ -24,19 +24,22 @@ parse.
 
 ## OpenSSH config
 
-Host aliases resolve through the local `~/.ssh/config`, including `Include`
-and `Match`. Honoured: `HostName`, `User`, `Port`, `IdentityFile` (entries
-accumulate), `IdentityAgent`, and a single `ProxyJump`. Multi-hop ProxyJump
-and `ProxyCommand` are rejected with a clear error. Explicit URL values win
-over config.
+Octofs asks the local `ssh` client for the settings of a host (`ssh -G`), so aliases,
+`Include` and `Match` in `~/.ssh/config` work. If `ssh -G` fails or takes more than
+5 seconds, or there is no `ssh` client, Octofs reads `~/.ssh/config` itself and ignores
+`Include` and `Match`. It uses `HostName`, `User`,
+`Port`, `IdentityFile` (entries accumulate), `IdentityAgent`, and a single `ProxyJump`.
+Multi-hop ProxyJump and `ProxyCommand` are rejected with a clear error. Explicit URL
+values win over config.
 
 ## Authentication
 
-Mirrors the `ssh` CLI: agent first — the host's `IdentityAgent` (e.g.
-1Password), else `$SSH_AUTH_SOCK`; then key files: `--ssh-key` if given, the
-host's `IdentityFile` entries, then `~/.ssh` defaults (`id_ed25519`, `id_ecdsa`,
-`id_rsa` — probed in that order). Passphrase-protected key files are
-unsupported — use an agent. On failure the error lists why each method failed.
+Octofs tries the same things as the `ssh` CLI, agent first: the host's `IdentityAgent` (e.g.
+1Password), else `$SSH_AUTH_SOCK`. Then it tries key files: `--ssh-key` if given, the
+host's `IdentityFile` entries, then the `~/.ssh` defaults (`id_ed25519`, `id_ecdsa`,
+`id_rsa`, in that order). When the config names no `IdentityFile`, `ssh -G` returns
+OpenSSH's own default list, and that order comes first. Passphrase-protected key files are
+unsupported; use an agent. On failure the error lists why each method failed.
 
 **RSA keys are not supported at all**: the Rust `rsa` crate has no release
 with the Marvin-attack fix (RUSTSEC-2023-0071), so russh is built with
@@ -47,18 +50,21 @@ host keys work. Do not "fix" either choice.
 ## Host keys & connection pool
 
 Host keys are verified against `~/.ssh/known_hosts` with OpenSSH
-`accept-new` policy: unknown host recorded (trust-on-first-use), mismatch or
-any check error fails closed. Sessions pool per (host, port, user), shared as
-`PathSource` values flow through the tools; dead transports are evicted and
-replaced. The pool lock is deliberately held across connection setup to avoid
-duplicate connections and repeated agent prompts.
+`accept-new` policy: an unknown host is recorded (trust-on-first-use), while a key
+that differs from the recorded one of the same type, or any check error, stops the
+connection. A key of a type not yet recorded for the host counts as unknown. Octofs keeps
+one session per host, port and user and shares it between tools; a dead
+connection is dropped and replaced. The pool lock is deliberately held while a
+connection is set up, to avoid duplicate connections and repeated agent prompts.
 
 ## Limits
 
-`shell` always runs locally and bails on a remote workdir — there is no
-remote command execution. Everything file-shaped (`view`, `text_edit`,
+`shell` always runs locally and fails on a remote workdir; there is no
+remote command execution. Everything that works on files (`view`, `text_edit`,
 `batch_edit`, directory listings, content search) works
-remotely, with remote listing quirks handled in `fs/directory.rs`. The
+remotely, with remote listing quirks handled in `fs/directory.rs`. Remote writes go
+straight to the file, not through a temp file and rename as local edits do, so a
+connection lost mid-write can leave it incomplete. The
 structural read modes work remotely too — outline (`flags: "s"`), AST search
 (`ast: true`) and the `symbol` tool's `definition`/`references` each walk the remote tree
 (`fs/structure.rs`, `fs/ast.rs`, `fs/symbols.rs`); like every search, they

@@ -8,14 +8,14 @@ and refreshed from file metadata on every call, so a file edited by any program
 shows up in the next query.
 
 Measured (details in [Measurements](#measurements); benchmark machine: a 12-core
-Linux box, release build): the first symbol query of a process builds the index
-once. After that, a query stops after 800 ms or 600 parsed files, whichever comes
-first. A repeated query whose answer is complete took 3 to 224 ms (median) in the
+Linux box, release build): the first symbol query of a workdir builds the index.
+After that, a query stops after about 800 ms or 600 parsed files, whichever comes
+first. A repeated query whose answer is complete took 4 to 232 ms (median) in the
 `path` benchmarks, from tokio to the Linux tree. When a name is spelled in more
 files than the cap allows, the answer covers the files examined so far and says
 how to continue.
 
-Two tools carry this:
+Two tools answer these questions:
 
 - [`view`](tools.md#view--read-files-list-directories-search-content) has two
   code modes: an outline (`flags: "s"`) and syntax-tree search (`ast: true`).
@@ -23,7 +23,7 @@ Two tools carry this:
   name and returns definitions, references, callers, callees, supertypes,
   subtypes, imports, importers, or the chain between two symbols.
 
-For the filesystem half (read, search, edit, copy, shell,
+For the filesystem tools (read, search, edit, copy, shell,
 `ssh://` paths) see [tools.md](tools.md) and [remote.md](remote.md). Module
 layout is in [architecture.md](architecture.md).
 
@@ -57,8 +57,7 @@ grammar; a file with another extension fails with this list. Extensions:
 
 Support differs by feature. Outline works for all of the above. AST search covers
 all except CSS, JSON and Markdown (a Svelte file is searched through its
-`<script>` blocks). The table below is about the `symbol` tool. An empty cell
-says why.
+`<script>` blocks). The table below is about the `symbol` tool.
 
 | Language | Definitions, references | Calls (callers, callees) | Imports | Supertypes, subtypes | Constructors | Package scope | Re-exports followed |
 |---|---|---|---|---|---|---|---|
@@ -114,10 +113,11 @@ the macro body parses without errors and holds only items. The outline and every
 Three resolution rules are worth knowing:
 
 - Go import paths. A path whose first segment has a dot (`example.com/app/store`)
-  is matched to a local directory by path suffix. A path without a dot is looked
-  up under the directory of each `go.mod` in the workdir (`module myapp` makes
-  `myapp/internal/log` the directory `internal/log` next to the `go.mod`);
-  otherwise it is taken as the standard library and matches only `src/<path>` or
+  is matched to a local directory by path suffix. For a path without a dot, Octofs drops
+  the first segment and looks the rest up under the directory of each `go.mod` in the
+  workdir (with `module myapp`, `myapp/internal/log` is the directory `internal/log`
+  next to the `go.mod`). It does not compare the module name. If nothing is there, the
+  path is taken as the standard library and matches only `src/<path>` or
   `<path>` at the root.
 - Python imports found only in a directory between the file and the project root
   are shown as guesses, because a standard-library name can collide with a local
@@ -126,8 +126,8 @@ Three resolution rules are worth knowing:
 
 ## Outline
 
-`view` with `flags: "s"` on a file or a directory returns the declarations with
-their bodies elided. Each line keeps its `N:hh` id (position plus a two-letter
+`view` with `flags: "s"` on a file or a directory returns the declarations without
+their bodies. Each line keeps its `N:hh` id (line number plus a two-letter
 hash, see [architecture.md](architecture.md#line-ids)), so an outline line can be
 passed to `batch_edit` as an edit target. A directory outline honours `pattern`,
 `max_depth` and `include_hidden` and works over `ssh://`. It cannot be combined
@@ -186,7 +186,7 @@ very long spans are cut with an elision marker.
 `symbol` takes a `relation` and, depending on it, a `name`, a `path`, a `to` and
 a `depth`. Combinations that make no sense (`to` without `relation: "path"`,
 `depth` or `flags` on the wrong relation, `*` in a graph relation, `name` for
-`imports`) fail with a guided error.
+`imports`) fail with an error that says what to use.
 
 | `relation` | Returns | Parameters |
 |---|---|---|
@@ -258,10 +258,10 @@ For a file where `flush` is a method of `impl Store`:
 
 Rust outlines include named fields, enum variants, aliases, associated types,
 statics, unions, and bodyless functions. Required trait methods and foreign
-functions are also call-graph targets. Parameter and local pattern bindings,
-type and const parameters, and explicit import aliases are searchable definitions,
-not outline entries. Pattern names are matched syntactically: a bare identifier in
-a pattern can also denote a constant, which requires name resolution to distinguish.
+functions can also be found as callers and callees. Parameters, local variables bound in patterns,
+type and const parameters, and explicit import aliases can be looked up as definitions,
+but the outline does not list them. Pattern names are matched by syntax: a bare identifier in
+a pattern can also be a constant, and only name resolution could tell the two apart.
 
 Python assignment targets and explicit import aliases count as definitions; assigning
 to an attribute or subscript does not define its receiver or key. JavaScript and
@@ -272,7 +272,7 @@ TypeScript overload signature and its implementation are separate definition hit
 
 Local or over `ssh://`. Every use of the name, grouped under the symbol that
 contains it; a definition site is tagged `[def]`. `context` adds lines around
-each use. Matching is by spelling, not resolved identity: two functions with a
+each use. Uses are matched by spelling, not by what they refer to: two functions with a
 parameter named `probe` both appear in a search for `probe`.
 
 ```json
@@ -290,7 +290,7 @@ parameter named `probe` both appear in a search for `probe`.
 
 ### Callers and callees
 
-Graph relations print one hop per line as `path:line  kind  Owner::name`, grouped
+These relations print one hop per line as `path:line  kind  Owner::name`, grouped
 under `depth N:` headers. `depth` defaults to 1 and the maximum is 5.
 
 ```json
@@ -310,8 +310,8 @@ lists `src/util.rs:1  function  helper` under `depth 1:` and
 
 ### Supertypes and subtypes
 
-`supertypes` follows outgoing extends and implements edges, `subtypes` the
-incoming ones.
+`supertypes` lists what a type extends or implements, `subtypes` what extends or
+implements it.
 
 ```json
 {"relation": "supertypes", "name": "Square"}
@@ -345,10 +345,10 @@ it. Re-exports through barrel files are not followed by `imported_by`.
 ### Path between two symbols
 
 `path` searches calls, extends and implements between the definitions of `name`
-and `to` and prints each chain on one line. Imports are not followed. `depth`
-defaults to 5. It runs on the same in-memory index as the other relations and
-searches from both ends at once, one level at a time, parsing only the files it
-needs within the 800 ms and 600-file budget of the call.
+and `to` and prints each of the shortest chains on one line, at most 20. Imports are not
+followed. `depth` defaults to 5. It runs on the same in-memory index as the other
+relations and searches from both ends at once, one level at a time, parsing only the
+files it needs within the call's budget of about 800 ms and 600 files.
 
 ```json
 {"relation": "path", "name": "main", "to": "inner"}
@@ -359,8 +359,10 @@ src/main.rs:4 main -calls-> src/util.rs:1 helper -calls-> src/util.rs:5 inner
 ```
 
 "No path ... within depth N" is printed only when the search finished. A search
-that was cut by the budget or by its work limit says so, and repeating the query
-continues it. Timings per repository are in [Measurements](#measurements).
+cut by the budget says so, and repeating the query continues it. A search can also stop
+at its work limit, when the graph around the two symbols is too connected; repeating does
+not help then, so lower `depth` or narrow `name` with `path`. Timings per repository are
+in [Measurements](#measurements).
 
 ### Re-exports
 
@@ -408,18 +410,17 @@ Everything is computed from the files and held in memory. Nothing is written to
 disk.
 
 - **What is indexed.** For each workdir, a compact table of which files spell
-  which identifiers (a Bloom filter per file) and a cache of parsed files, each
-  keyed by its file stamp. What each parsed file's imports resolved to is kept
-  with it.
-- **Refresh.** Every call re-walks the tree and compares file stamps (relative
-  path, size, modification time and, on Unix, change time and inode) without
+  which identifiers (a Bloom filter per file) and a cache of parsed files. Each entry is
+  tied to the file's stamp: relative path, size, modification time and, on Unix, change
+  time and inode. What each parsed file's imports resolved to is kept with it.
+- **Refresh.** Every call re-walks the tree and compares the stamps without
   reading any file. A file changed by any program is seen by the next call.
-- **Build.** The name table is built once, on the first symbol query of a process.
-  The build is counted after the refresh and does not count against the query
-  budget.
+- **Build.** The name table is built on the first symbol query of a workdir, and again if
+  the index was dropped in between (see Memory below). The build does not count against
+  the query budget.
 - **Parsing.** Only the files a query can need are parsed, level by level for
-  `depth`, on a pool of at most 6 threads. A cap of 600 files and 800 ms applies
-  per query; cached files are free, and at least one chunk of files is always
+  `depth`, on a pool of at most 6 threads. A cap of 600 files and about 800 ms applies
+  per query; cached files are free, and at least one chunk of files (24) is always
   parsed so a repeat gets further.
 - **Which files a relation reads.**
   - Definitions of `name`: files that look like declaring it first (the files
@@ -431,19 +432,19 @@ disk.
     they spell the name.
   - `callees`, `supertypes`: the definition file, then each followed name in the
     files it imports, and repository-wide only when at most 200 files spell it.
-    `get` and `push` are not searched repository-wide, so a `(guess)` hop to
-    such a name can be missing.
+    Common names such as `get` and `push` are usually over that limit, so a `(guess)` hop
+    to such a name can be missing.
   - `subtypes`, `imported_by`: files with a line that names the type or file and
     may be an inheritance or import line in their language. `imported_by` builds
     no graph. The same kind of line scan finds re-exports. These scans run under
     the same 800 ms budget and give a partial answer with the repeat notice.
   - `path`: both ends at once, one level at a time. The forward side follows what
-    the bodies of its frontier call, the backward side what spells the names of
-    its frontier; each round takes the side whose next level needs fewer unparsed
+    the bodies of its current level call, the backward side what spells the names of
+    its current level; each round takes the side whose next level needs fewer unparsed
     files. The search stops when the sides meet, when `depth` is used up, when a
     side has nothing left or when the budget ends. No separate graph is built or
     kept.
-- **Memory.** One ceiling of 160 MB of index data is shared by all indexes. At
+- **Memory.** All indexes together share one ceiling of 160 MB of index data. At
   most 2 workdirs are indexed at once and idle ones are dropped after 10 minutes.
 - **Partial answers.** When a name is spelled in more files than the cap or the
   clock allows, the answer comes from the files examined and a closing line says
@@ -452,8 +453,10 @@ disk.
   query goes further until the answer is complete and the line disappears.
   Partial answers are never cached. Narrowing with `path` or `Owner::name` ends
   it sooner.
-- **Definition and references** of an exact name over a directory parse only the
-  files the index says spell the name.
+- **Definition and references** of an exact name over a local directory parse only the
+  files the index says spell the name, plus files the index does not cover, such as
+  Markdown. With wildcards, `include_hidden`, a directory that is hidden or outside the
+  workdir, or no usable index, every supported file is searched.
 
 ## Measurements
 
@@ -509,16 +512,16 @@ budget again on every repeat, which is why some repeated times above stay high.
 
 ## Limits
 
-- Graph relations are local only. An `ssh://` path or remote workdir fails with
-  guidance. `definition`, `references`, the outline and AST search do work over
+- Graph relations are local only. An `ssh://` path or remote workdir fails with an error
+  that says so. `definition`, `references`, the outline and AST search do work over
   `ssh://`.
-- The graph scope is always the whole session workdir, because name resolution
-  needs the whole repository. `path` only picks which definitions of `name` start
-  the query, and must be inside the workdir.
+- A graph query always covers the whole session workdir except hidden and gitignored files,
+  because name resolution needs the whole repository. `path` only picks which definitions
+  of `name` start the query, and must be inside the workdir.
 - Files over 1 MB are skipped for graph relations (a syntax tree weighs many
   times the text and one parse cannot be interrupted). Unreadable files and files
-  that fail to parse are skipped too. All are named in a closing note.
-  `definition`, `references` and `view` keep the 5 MB limit.
+  that fail to parse are skipped too. A closing note counts them and names the first
+  three with the reason. `definition`, `references` and `view` keep the 5 MB limit.
 - A name spelled in more than 3000 files, with no `path` or `Owner::name`, is not
   traced. The reply gives the file count and asks for `path` or `Owner::name`.
   Common names need one of them.
@@ -534,15 +537,15 @@ budget again on every repeat, which is why some repeated times above stay high.
 - Elixir: `defdelegate` counts as a call to the delegated function.
 - If the index of a workdir would not fit under the 160 MB ceiling, graph
   relations report that, `definition` and `references` still work, and the index
-  is built again after a minute or when another workdir releases memory.
+  is built again when another workdir releases memory or after about 10 minutes.
 - When a definition is found the search stops, and a closing line says how many
   other files spell the name without looking like declarations.
 - `view` called with the removed `symbol` parameter or the `r` flag fails with an
   error that names the `symbol` tool.
-- A traversal stops at its hop limit and a path search at its path or work limit;
-  each says so in the output.
+- A query that reaches its hop limit, and a `path` search that reaches its path or work
+  limit, stop there and say so in the output.
 - A name with more than eight definitions is listed instead of followed, from a
   declarations-only scan.
-- Output stops under the response budget with a truncation notice.
+- A graph answer stops at about 8,000 tokens and ends with a notice that it was cut.
 - Results come from names and imports, not from a type checker. Treat `(guess)`
   rows as leads to confirm with `view`.
