@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.31.1] - 2026-12-25
+
+### 🔧 Improvements & Optimizations
+
+- **release**: delegate release builds to reusable workflow `016ef1a4`
+
+### 📚 Documentation & Examples
+
+- **docs**: clarify documented tool and system behavior `22786662`
+
+### 🔄 Other Changes
+
+1 maintenance, dependency, and tooling update not listed individually.
+
 ## [0.31.0] - 2026-12-17
 
 Symbol queries now accept lists of names and return structured results.
