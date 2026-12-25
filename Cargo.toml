@@ -36,8 +36,8 @@ opt-level = "s"         # Optimize for size, but keep loop vectorization ("z" di
 overflow-checks = false # Disable overflow checks in release mode
 
 [dependencies]
-octolib = { version = "0.61.1", default-features = false }
-tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "process", "fs", "sync", "signal", "io-std", "io-util", "net"] }
+octolib = { version = "0.61.5", default-features = false }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "process", "fs", "sync", "signal", "io-std", "io-util", "net"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 # Image bytes `view` returns as an MCP image block.
@@ -50,7 +50,7 @@ tracing = { version = "0.1", features = ["std"] }
 clap = { version = "4.6.10", features = ["derive"] }
 
 # MCP SDK
-rmcp = { version = "3.15.0", features = ["server", "macros", "transport-io", "transport-streamable-http-server"] }
+rmcp = { version = "3.17.0", features = ["server", "macros", "transport-io", "transport-streamable-http-server"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 tokio-util = { version = "0.7", features = ["codec"] }
 # RFC 3339 task timestamps (SEP-2663); already in the tree through rmcp.
@@ -78,7 +78,7 @@ tree-sitter-java = "0.23.5"
 tree-sitter-javascript = "0.25.0"
 tree-sitter-json = "0.24.8"
 tree-sitter-lua = "0.5.0"
-tree-sitter-php = "0.25.2"
+tree-sitter-php = "0.25.3"
 tree-sitter-python = "0.25.0"
 tree-sitter-ruby = "0.23.1"
 tree-sitter-rust = "0.24.2"
@@ -97,7 +97,7 @@ tempfile = "3.27.0"
 serial_test = "3.5.0"
 # Client feature for the in-process delivery tests in `server_tests.rs`;
 # feature unification applies it to test builds only, never the shipped bin.
-rmcp = { version = "3.15.0", features = ["client"] }
+rmcp = { version = "3.17.0", features = ["client"] }
 
 [profile.dev]
 opt-level = 1
